@@ -2,7 +2,7 @@
 
 REST API for Ethiopian Birr exchange rates with JWT authentication, API key management, Redis rate limiting and OpenAPI docs.
 
-> **Status: in development.** The project is in its planning stage, so there is nothing to run yet. The features below are planned.
+> **Status: in development.** Only the health check (`GET /api/v1/health`) works so far. The features below are planned.
 
 ## Planned for version 1
 

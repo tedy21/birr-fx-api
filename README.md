@@ -1,30 +1,103 @@
 # Birr FX API
 
-REST API for Ethiopian Birr exchange rates with JWT authentication, API key management, Redis rate limiting and OpenAPI docs.
+**REST API for Ethiopian Birr exchange rates: reference rates, currency conversion and rate history, with API-key access and per-key rate limits.**
 
-> **Status: in development.** Only the health check (`GET /api/v1/health`) works so far. The features below are planned.
+[![CI](https://github.com/tedy21/birr-fx-api/actions/workflows/ci.yml/badge.svg)](https://github.com/tedy21/birr-fx-api/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker%20Compose-2496ED?logo=docker&logoColor=white)
+![Status](https://img.shields.io/badge/status-in%20development-orange)
 
-## Planned for version 1
+> **Status: in development.** The project foundation is in place (app skeleton, settings validation, Docker Compose stack, tests and CI). Only `GET /api/v1/health` is live so far. See the [roadmap](#roadmap).
 
-- Latest daily reference rates from the National Bank of Ethiopia (NBE)
-- Each rate's source, type, date and fetch time, with the source credited
-- Conversion between Birr and supported foreign currencies
-- Paginated rate history
-- Import status and data freshness
-- User accounts and revocable API keys
-- A request limit for each API key
-- A daily rate import
+## What's built so far
 
-The API will not move money, trade currency or provide individual banks' rates. NBE rates are for reference, and bank transaction rates may differ.
+- **FastAPI app** with a versioned health endpoint and auto-generated OpenAPI docs at `/docs`
+- **Fail-fast configuration**: the app refuses to start if a required setting is missing or invalid (for example, a JWT secret shorter than 32 characters)
+- **Secrets that never leak**: settings are typed as `SecretStr`, and validation errors never echo secret values. Tests assert this.
+- **Docker Compose stack** with PostgreSQL 17 and Redis 8, health checks, and startup ordering. All ports are bound to `127.0.0.1` only.
+- **Production-minded image**: slim Python base, cached dependency layer, locked installs with `uv`, and a non-root user
+- **CI on every push**: Ruff lint, Ruff format check and pytest, with GitHub Actions pinned to commit SHAs and credentials not persisted
 
-## Planned stack
+## Roadmap
 
-Python 3.12+, FastAPI, PostgreSQL, SQLAlchemy, Alembic, Redis, Docker Compose, pytest, Ruff and GitHub Actions.
+- [x] Project skeleton, settings validation, health check
+- [x] Docker Compose stack (API, PostgreSQL, Redis)
+- [x] CI: lint, format check, tests
+- [ ] Database schema and migrations (SQLAlchemy + Alembic)
+- [ ] Daily import of National Bank of Ethiopia reference rates
+- [ ] Latest rates, with source, rate type, date and fetch time
+- [ ] Conversion between Birr and supported foreign currencies
+- [ ] Paginated rate history
+- [ ] Import status and data-freshness endpoint
+- [ ] User accounts (JWT) and revocable API keys
+- [ ] Per-key rate limiting with Redis
+
+**Out of scope:** moving money, trading currency, and individual banks' rates. NBE rates are for reference only, and bank transaction rates may differ.
+
+## Tech stack
+
+| Area | Tools |
+|---|---|
+| API | Python 3.12, FastAPI, Pydantic Settings, Uvicorn |
+| Data (planned) | PostgreSQL, SQLAlchemy, Alembic, Redis |
+| Tooling | uv, Ruff, pytest |
+| Delivery | Docker, Docker Compose, GitHub Actions |
+
+## Getting started
+
+**Prerequisites:** Docker with Compose, or Python 3.12 and [uv](https://docs.astral.sh/uv/).
+
+```bash
+cp .env.example .env
+# Fill in POSTGRES_PASSWORD and JWT_SECRET (.env.example shows how to generate them)
+```
+
+### Run with Docker
+
+```bash
+docker compose up --build
+curl http://127.0.0.1:8000/api/v1/health   # {"status":"ok"}
+```
+
+Interactive API docs: <http://127.0.0.1:8000/docs>
+
+### Run locally
+
+```bash
+uv sync
+docker compose up -d db redis            # start the database and cache only
+uv run uvicorn app.main:app --reload
+```
+
+### Test and lint
+
+```bash
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+```
+
+## Project structure
+
+```
+app/
+  main.py        FastAPI app, lifespan and routes
+  config.py      typed, validated settings
+tests/           pytest suite
+compose.yaml     API + PostgreSQL + Redis
+Dockerfile       non-root production image
+.github/workflows/ci.yml
+```
 
 ## Data source
 
-The API will use reference rates from the [National Bank of Ethiopia](https://nbe.gov.et/exchange/indicatives-rates/), through [Frankfurter](https://frankfurter.dev). This is a learning and portfolio project.
+Rates will come from the [National Bank of Ethiopia](https://nbe.gov.et/exchange/indicatives-rates/), via [Frankfurter](https://frankfurter.dev).
 
 > Rates: National Bank of Ethiopia (NBE), via Frankfurter (frankfurter.dev). NBE's website shows "Copyright © 2025 NBE". Birr FX API is independent and is not endorsed by NBE.
 
-Permission to republish NBE's rates has not been confirmed. The terms will be checked again before any rates are made public. This repository will not contain real rate data.
+Permission to republish NBE's rates has not been confirmed. The terms will be checked again before any rates are made public. This repository does not contain real rate data.
+
+## Author
+
+**Tewodros Genetu**: [GitHub](https://github.com/tedy21) · [LinkedIn](https://www.linkedin.com/in/tewodros-genetu)

@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
 FRANKFURTER_FIXTURES = Path(__file__).parent / "fixtures" / "frankfurter"
 
@@ -20,11 +20,7 @@ def frankfurter_response():
 @pytest.fixture
 def db_connection():
     """A connection to a migrated test database. Every change is undone afterwards."""
-    url = os.environ.get("TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("Set TEST_DATABASE_URL to run tests that need PostgreSQL")
-
-    engine = create_engine(url)
+    engine = create_engine(_test_database_url())
     with engine.connect() as connection:
         transaction = connection.begin()
         try:
@@ -32,3 +28,27 @@ def db_connection():
         finally:
             transaction.rollback()
     engine.dispose()
+
+
+@pytest.fixture
+def db_engine():
+    """An engine for code that commits its own transactions. Tables start empty."""
+    engine = create_engine(_test_database_url())
+    _empty_import_tables(engine)
+    try:
+        yield engine
+    finally:
+        _empty_import_tables(engine)
+        engine.dispose()
+
+
+def _test_database_url() -> str:
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Set TEST_DATABASE_URL to run tests that need PostgreSQL")
+    return url
+
+
+def _empty_import_tables(engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(text("TRUNCATE rate_observations, import_runs"))

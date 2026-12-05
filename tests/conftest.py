@@ -44,9 +44,12 @@ def db_engine():
 
 def _test_database_url() -> str:
     url = os.environ.get("TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("Set TEST_DATABASE_URL to run tests that need PostgreSQL")
-    return url
+    if url:
+        return url
+    # GitHub Actions sets CI. There, a missing database must not pass quietly.
+    if os.environ.get("CI"):
+        pytest.fail("TEST_DATABASE_URL is not set in CI")
+    pytest.skip("Set TEST_DATABASE_URL to run tests that need PostgreSQL")
 
 
 def _empty_import_tables(engine) -> None:

@@ -12,6 +12,25 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
+    # A throwaway database for the tests. It exists only while this job runs.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: birr
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: birr_fx_test
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U birr -d birr_fx_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://birr:ci-only-password@localhost:5432/birr_fx_test
+
     steps:
       - name: Get the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,6 +50,15 @@ jobs:
 
       - name: Check formatting
         run: uv run --locked ruff format --check .
+
+      # Alembic loads every setting, so the ones it does not use get placeholders.
+      - name: Create the test tables
+        run: uv run --locked alembic upgrade head
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+          REDIS_URL: redis://localhost:6379/0
+          JWT_SECRET: ci-only-placeholder-not-used-by-migrations
+          RATES_SOURCE_URL: https://feed.example/rates
 
       - name: Run tests
         run: uv run --locked pytest

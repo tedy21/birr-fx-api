@@ -1,12 +1,20 @@
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
+    Date,
     DateTime,
+    ForeignKey,
+    Identity,
+    Integer,
     MetaData,
+    Numeric,
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -49,3 +57,78 @@ class Source(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class RateObservation(Base):
+    """One rate from one source for one day. Saved rates never change."""
+
+    __tablename__ = "rate_observations"
+    __table_args__ = (
+        # The database refuses a second rate for the same thing on the same day.
+        UniqueConstraint(
+            "source_id",
+            "base_currency",
+            "quote_currency",
+            "rate_type",
+            "side",
+            "effective_date",
+            name="uq_rate_observations_one_per_day",
+        ),
+        CheckConstraint("rate > 0", name="rate_positive"),
+        CheckConstraint("base_currency <> 'ETB'", name="base_not_etb"),
+        CheckConstraint("quote_currency = 'ETB'", name="quote_is_etb"),
+        CheckConstraint(
+            "(rate_type = 'REFERENCE' AND side = 'MID')"
+            " OR (rate_type IN ('CASH', 'TRANSACTIONAL')"
+            " AND side IN ('BUYING', 'SELLING'))",
+            name="rate_type_matches_side",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    source_id: Mapped[str] = mapped_column(ForeignKey("sources.id"))
+    base_currency: Mapped[str] = mapped_column(ForeignKey("currencies.code"))
+    quote_currency: Mapped[str] = mapped_column(ForeignKey("currencies.code"))
+    rate_type: Mapped[str] = mapped_column(String(20))
+    side: Mapped[str] = mapped_column(String(10))
+    # Birr for one unit of the base currency. Never a float.
+    rate: Mapped[Decimal] = mapped_column(Numeric(18, 6))
+    effective_date: Mapped[date] = mapped_column(Date)
+    # When the importer first fetched this rate. Set by the importer.
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ImportRun(Base):
+    """One attempt to import rates, whether it worked or not."""
+
+    __tablename__ = "import_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('running', 'success', 'success_with_conflicts', 'failed')",
+            name="status_values",
+        ),
+        # A run has a finish time once it is no longer running.
+        CheckConstraint(
+            "(status = 'running') = (finished_at IS NULL)", name="finished_when_done"
+        ),
+        CheckConstraint("finished_at >= started_at", name="finished_after_start"),
+        # Only a failed run has an error code.
+        CheckConstraint(
+            "(status = 'failed') = (error_code IS NOT NULL)",
+            name="error_code_when_failed",
+        ),
+        CheckConstraint("inserted_count >= 0", name="inserted_count_not_negative"),
+        CheckConstraint("conflict_count >= 0", name="conflict_count_not_negative"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    source_id: Mapped[str] = mapped_column(ForeignKey("sources.id"))
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(30), server_default="running")
+    inserted_count: Mapped[int] = mapped_column(Integer, server_default="0")
+    conflict_count: Mapped[int] = mapped_column(Integer, server_default="0")
+    # A short, safe code such as "feed_timeout". Never an error message.
+    error_code: Mapped[str | None] = mapped_column(String(50))

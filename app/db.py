@@ -1,0 +1,34 @@
+import logging
+from functools import lru_cache
+
+from sqlalchemy import Engine, create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+
+@lru_cache
+def get_engine() -> Engine:
+    """Create the app's one engine. It opens connections only when they are needed."""
+    return create_engine(
+        get_settings().database_url.get_secret_value(),
+        pool_pre_ping=True,  # Replace a pooled connection the database has closed.
+        connect_args={"connect_timeout": 3},  # Seconds. Fail fast if it's down.
+    )
+
+
+def database_is_available(engine: Engine) -> bool:
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError as error:
+        # Log only the error type: the message can include the database address.
+        logger.warning("Database check failed: %s", type(error).__name__)
+        return False
+    return True
+
+
+def check_database() -> bool:
+    return database_is_available(get_engine())

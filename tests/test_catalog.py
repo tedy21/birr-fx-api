@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
+from app.config import get_settings
 from app.db import get_connection
 from app.main import app
 
@@ -37,12 +38,23 @@ def test_lists_the_nbe_source_with_its_credit(client_with_db):
     ]
 
 
-@pytest.mark.parametrize("path", ["/api/v1/currencies", "/api/v1/sources"])
-def test_returns_503_when_the_database_is_down(path):
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/currencies",
+        "/api/v1/sources",
+        "/api/v1/sources/nbe/status",
+        "/api/v1/rates/latest",
+        "/api/v1/rates/historical?base=USD",
+        "/api/v1/convert?from=USD&to=ETB&amount=1",
+    ],
+)
+def test_returns_503_when_the_database_is_down(path, test_settings):
     def database_down():
         raise OperationalError("SELECT 1", {}, Exception("host=secret-db-host"))
 
     app.dependency_overrides[get_connection] = database_down
+    app.dependency_overrides[get_settings] = lambda: test_settings
     try:
         response = TestClient(app).get(path)
     finally:

@@ -129,6 +129,22 @@ def test_is_stale_when_the_newest_rate_is_too_old(
     assert data["is_stale"] is stale
 
 
+def test_failing_imports_leave_old_rates_stale(status_of, save_rates, save_run):
+    # The usual way a source goes stale: the last good import was a while ago
+    # and every import since has failed.
+    save_rates(("USD", "160", date(2026, 1, 2)))
+    save_run("success", at(3))
+    save_run("failed", at(11))
+    save_run("failed", at(12))
+
+    data = status_of().json()["data"]
+
+    assert data["last_status"] == "failed"
+    assert data["last_success_at"] == "2026-01-03T08:01:00Z"
+    assert data["latest_effective_date"] == "2026-01-02"
+    assert data["is_stale"] is True
+
+
 def test_the_limit_comes_from_settings(status_of, save_rates, test_settings):
     test_settings.source_stale_after_days = 10
     save_rates(("USD", "160", TODAY - timedelta(days=7)))

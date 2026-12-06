@@ -85,6 +85,34 @@ def test_returns_404_when_there_is_no_rate(client_with_db, save_rates):
     assert response.json()["error"]["code"] == "RATE_NOT_AVAILABLE"
 
 
+def test_returns_404_from_etb_when_there_is_no_rate(client_with_db, save_rates):
+    save_rates(("USD", "160", date(2026, 1, 6)))
+
+    response = convert(client_with_db, from_="ETB", to="EUR", amount="1")
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "RATE_NOT_AVAILABLE"
+
+
+def test_returns_404_when_only_bank_rates_exist(client_with_db, save_rates):
+    # A bank's buying rate is not a reference rate, so it must not be used.
+    save_rates(("USD", "159", date(2026, 1, 6)), rate_type="CASH", side="BUYING")
+
+    response = convert(client_with_db, from_="USD", to="ETB", amount="1")
+
+    assert response.status_code == 404
+
+
+def test_an_old_rate_is_still_used_and_shows_its_date(client_with_db, save_rates):
+    # /convert does not refuse old rates. It shows their date, and
+    # /sources/nbe/status says whether the source is stale.
+    save_rates(("USD", "150", date(2025, 6, 1)))
+
+    data = convert(client_with_db, from_="USD", to="ETB", amount="1").json()["data"]
+
+    assert (data["result"], data["effective_date"]) == ("150.00", "2025-06-01")
+
+
 @pytest.mark.parametrize(
     ("params", "field"),
     [

@@ -42,6 +42,19 @@ def db_engine():
         engine.dispose()
 
 
+@pytest.fixture
+def client_with_db(db_connection):
+    """Routes use the test connection, so every change is undone afterwards."""
+    from fastapi.testclient import TestClient
+
+    from app.db import get_connection
+    from app.main import app
+
+    app.dependency_overrides[get_connection] = lambda: db_connection
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
 def _test_database_url() -> str:
     url = os.environ.get("TEST_DATABASE_URL")
     if url:

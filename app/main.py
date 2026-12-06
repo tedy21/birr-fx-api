@@ -9,7 +9,7 @@ from app.config import get_settings
 from app.db import check_database, get_engine
 from app.errors import ApiError, install_error_handling
 from app.responses import Envelope, envelope
-from app.routes import catalog
+from app.routes import catalog, rates
 
 
 @asynccontextmanager
@@ -22,6 +22,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Birr FX API", version="0.1.0", lifespan=lifespan)
 install_error_handling(app)
 app.include_router(catalog.router)
+app.include_router(rates.router)
 
 CheckResult = Literal["ok", "unavailable"]
 

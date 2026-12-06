@@ -12,14 +12,6 @@ NBE_CREDIT = (
 )
 
 
-@pytest.fixture
-def client_with_db(db_connection):
-    """Routes use the test connection, so every change is undone afterwards."""
-    app.dependency_overrides[get_connection] = lambda: db_connection
-    yield TestClient(app)
-    app.dependency_overrides.clear()
-
-
 def test_lists_currencies_sorted_by_code(client_with_db):
     response = client_with_db.get("/api/v1/currencies")
 

@@ -39,6 +39,20 @@ class ApiError(Exception):
         self.details = details or {}
 
 
+def invalid_field(field: str, reason: str) -> ApiError:
+    """A 422 for a value that has the right form but is not supported.
+
+    It matches FastAPI's own validation errors, and like them it never repeats
+    the submitted value.
+    """
+    return ApiError(
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "VALIDATION_ERROR",
+        "The request is not valid.",
+        {"fields": [{"field": field, "reason": reason}]},
+    )
+
+
 def error_response(
     request: Request,
     status_code: int,

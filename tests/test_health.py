@@ -24,7 +24,7 @@ def test_health_returns_ok_when_database_is_available(database_is):
     response = client.get("/api/v1/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "checks": {"database": "ok"}}
+    assert response.json()["data"] == {"status": "ok", "checks": {"database": "ok"}}
 
 
 def test_health_returns_503_when_database_is_down(database_is):
@@ -33,7 +33,6 @@ def test_health_returns_503_when_database_is_down(database_is):
     response = client.get("/api/v1/health")
 
     assert response.status_code == 503
-    assert response.json() == {
-        "status": "unavailable",
-        "checks": {"database": "unavailable"},
-    }
+    error = response.json()["error"]
+    assert error["code"] == "SERVICE_UNAVAILABLE"
+    assert error["details"] == {"checks": {"database": "unavailable"}}

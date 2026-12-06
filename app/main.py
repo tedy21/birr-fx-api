@@ -2,11 +2,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, Response, status
+from fastapi import Depends, FastAPI, status
 from pydantic import BaseModel
 
 from app.config import get_settings
 from app.db import check_database, get_engine
+from app.errors import ApiError, install_error_handling
+from app.responses import Envelope, envelope
 
 
 @asynccontextmanager
@@ -17,25 +19,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Birr FX API", version="0.1.0", lifespan=lifespan)
+install_error_handling(app)
 
 CheckResult = Literal["ok", "unavailable"]
 
 
-class HealthResponse(BaseModel):
+class HealthData(BaseModel):
     status: CheckResult
     checks: dict[str, CheckResult]
 
 
 @app.get(
     "/api/v1/health",
-    responses={503: {"model": HealthResponse, "description": "A service is down"}},
+    responses={503: {"description": "A required service is down"}},
 )
 def get_health(
-    response: Response,
     database_ok: Annotated[bool, Depends(check_database)],
-) -> HealthResponse:
+) -> Envelope[HealthData]:
     """Check that the API is running and can reach PostgreSQL."""
     if not database_ok:
-        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-        return HealthResponse(status="unavailable", checks={"database": "unavailable"})
-    return HealthResponse(status="ok", checks={"database": "ok"})
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "A required service is unavailable.",
+            {"checks": {"database": "unavailable"}},
+        )
+    return envelope(HealthData(status="ok", checks={"database": "ok"}))

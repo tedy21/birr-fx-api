@@ -4,12 +4,18 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
+from fastapi import status
 from pydantic import BaseModel, Field
 from sqlalchemy import Connection, select
 from sqlalchemy.dialects.postgresql import distinct_on
 
-from app.errors import invalid_field
+from app import conversion
+from app.errors import ApiError, invalid_field
 from app.models import Currency, RateObservation, Source
+
+ETB = "ETB"
+# /convert always uses NBE's reference rate.
+CONVERSION_SOURCE = "nbe"
 
 RateType = Literal["REFERENCE", "CASH", "TRANSACTIONAL"]
 Side = Literal["MID", "BUYING", "SELLING"]
@@ -37,6 +43,22 @@ class RateOut(BaseModel):
     rate: Decimal  # Sent as a string, such as "161.463100", never as a float.
     effective_date: date  # The date the feed gave for this rate.
     fetched_at: datetime  # When the importer first fetched it.
+
+
+class ConvertQuery(BaseModel):
+    # "from" is a Python keyword, so the field is from_ and the alias is "from".
+    from_: CurrencyCode = Field(alias="from")
+    to: CurrencyCode
+    amount: Decimal  # Read from the text as sent, so "0.1" stays exactly 0.1.
+
+
+class ConversionOut(RateOut):
+    """The converted amount, plus the exact saved rate used to work it out."""
+
+    from_: str = Field(serialization_alias="from")
+    to: str
+    amount: Decimal
+    result: Decimal
 
 
 def check_filters(connection: Connection, base: str | None, source: str | None) -> None:
@@ -92,3 +114,69 @@ def attribution(connection: Connection, source: str | None) -> str:
     if source is not None:
         query = query.where(Source.id == source)
     return " ".join(connection.scalars(query))
+
+
+def convert_amount(connection: Connection, query: ConvertQuery) -> ConversionOut:
+    """Check the request, find the rate and convert. Raises ApiError if it can't."""
+    foreign, direction = _foreign_currency_and_direction(query.from_, query.to)
+
+    minor_units = dict(
+        connection.execute(
+            select(Currency.code, Currency.minor_units).where(
+                Currency.code.in_([query.from_, query.to])
+            )
+        ).all()
+    )
+    if foreign not in minor_units:
+        field = "query.from" if foreign == query.from_ else "query.to"
+        raise invalid_field(field, "Currency is not supported")
+
+    try:
+        conversion.check_amount(query.amount, minor_units[query.from_])
+    except conversion.InvalidAmount as error:
+        raise invalid_field("query.amount", str(error)) from None
+
+    found = latest_rates(
+        connection,
+        LatestFilters(
+            base=foreign, source=CONVERSION_SOURCE, rate_type="REFERENCE", side="MID"
+        ),
+    )
+    if not found:
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            "RATE_NOT_AVAILABLE",
+            "No exchange rate is available for this request.",
+        )
+    rate = found[0]
+
+    result = conversion.convert(
+        query.amount, rate.rate, direction, minor_units[query.to]
+    )
+    return ConversionOut(
+        from_=query.from_,
+        to=query.to,
+        amount=_plain(query.amount),
+        result=result,
+        **rate.model_dump(),
+    )
+
+
+def _foreign_currency_and_direction(
+    from_: str, to: str
+) -> tuple[str, conversion.Direction]:
+    """One side must be ETB and the other a foreign currency."""
+    if from_ == ETB and to == ETB:
+        raise invalid_field("query.to", "Must be a foreign currency when from is ETB")
+    if from_ != ETB and to != ETB:
+        raise invalid_field("query.to", "Must be ETB when from is a foreign currency")
+    if from_ == ETB:
+        return to, "from_etb"
+    return from_, "to_etb"
+
+
+def _plain(amount: Decimal) -> Decimal:
+    """Write 1E+2 as 100, so the response never uses scientific notation."""
+    if amount.as_tuple().exponent > 0:
+        return amount.quantize(Decimal(1))
+    return amount

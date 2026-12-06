@@ -1,8 +1,12 @@
 import os
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, delete, insert, text
+
+from app.models import RateObservation
 
 FRANKFURTER_FIXTURES = Path(__file__).parent / "fixtures" / "frankfurter"
 
@@ -53,6 +57,38 @@ def client_with_db(db_connection):
     app.dependency_overrides[get_connection] = lambda: db_connection
     yield TestClient(app)
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def save_rates(db_connection):
+    """Start with no rates, then save made-up ones. All undone after the test.
+
+    save_rates(("USD", "160.5", date(2026, 1, 5)), ...)
+    """
+    db_connection.execute(delete(RateObservation))
+
+    def save(
+        *rates: tuple[str, str, date],
+        rate_type: str = "REFERENCE",
+        side: str = "MID",
+    ) -> list[int]:
+        rows = [
+            {
+                "source_id": "nbe",
+                "base_currency": base,
+                "quote_currency": "ETB",
+                "rate_type": rate_type,
+                "side": side,
+                "rate": Decimal(rate),
+                "effective_date": day,
+                "fetched_at": datetime(2026, 1, 7, 8, 0, tzinfo=UTC),
+            }
+            for base, rate, day in rates
+        ]
+        query = insert(RateObservation).returning(RateObservation.id)
+        return list(db_connection.scalars(query, rows))
+
+    return save
 
 
 def _test_database_url() -> str:

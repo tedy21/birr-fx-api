@@ -29,3 +29,20 @@ def get_latest_rates(
         rates.latest_rates(connection, filters),
         rates.attribution(connection, filters.source),
     )
+
+
+@router.get("/convert")
+def get_conversion(
+    connection: DbConnection,
+    query: Annotated[rates.ConvertQuery, Query()],
+) -> RatesEnvelope[rates.ConversionOut]:
+    """Convert an amount between ETB and a foreign currency.
+
+    Uses the newest NBE reference rate and returns that exact rate, so the
+    result can be checked. Only the result is rounded, half up, to the target
+    currency's decimal places. Very small amounts may round to zero.
+    """
+    return rates_envelope(
+        rates.convert_amount(connection, query),
+        rates.attribution(connection, rates.CONVERSION_SOURCE),
+    )

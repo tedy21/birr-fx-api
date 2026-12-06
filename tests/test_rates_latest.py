@@ -1,39 +1,8 @@
-from datetime import UTC, date, datetime
-from decimal import Decimal
+from datetime import date
 
 import pytest
-from sqlalchemy import delete, insert
-
-from app.models import RateObservation
 
 URL = "/api/v1/rates/latest"
-FETCHED_AT = datetime(2026, 1, 7, 8, 0, tzinfo=UTC)
-
-
-@pytest.fixture
-def save_rates(db_connection):
-    """Start with no rates, then save made-up ones. All undone after the test."""
-    db_connection.execute(delete(RateObservation))
-
-    def save(*rates: tuple[str, str, date]) -> None:
-        db_connection.execute(
-            insert(RateObservation),
-            [
-                {
-                    "source_id": "nbe",
-                    "base_currency": base,
-                    "quote_currency": "ETB",
-                    "rate_type": "REFERENCE",
-                    "side": "MID",
-                    "rate": Decimal(rate),
-                    "effective_date": day,
-                    "fetched_at": FETCHED_AT,
-                }
-                for base, rate, day in rates
-            ],
-        )
-
-    return save
 
 
 def bases_and_rates(response) -> list[tuple[str, str, str]]:

@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     redis_url: SecretStr = Field(min_length=1)
     jwt_secret: SecretStr = Field(min_length=32)
     rates_source_url: HttpUrl
+    # A source is stale if its newest rate is more than this many days old.
+    # 4 allows for weekends and some holidays, when NBE publishes no rates.
+    source_stale_after_days: int = Field(default=4, ge=1)
 
 
 @lru_cache

@@ -47,14 +47,30 @@ def db_engine():
 
 
 @pytest.fixture
-def client_with_db(db_connection):
+def test_settings():
+    """Made-up settings, so tests never depend on the developer's .env file."""
+    from app.config import Settings
+
+    return Settings(
+        _env_file=None,
+        database_url="postgresql+psycopg://unused@localhost/unused",
+        redis_url="redis://localhost:6379/0",
+        jwt_secret="test-only-secret-that-is-long-enough",
+        rates_source_url="https://feed.example/rates",
+    )
+
+
+@pytest.fixture
+def client_with_db(db_connection, test_settings):
     """Routes use the test connection, so every change is undone afterwards."""
     from fastapi.testclient import TestClient
 
+    from app.config import get_settings
     from app.db import get_connection
     from app.main import app
 
     app.dependency_overrides[get_connection] = lambda: db_connection
+    app.dependency_overrides[get_settings] = lambda: test_settings
     yield TestClient(app)
     app.dependency_overrides.clear()
 

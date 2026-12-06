@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from fastapi import status
 from pydantic import BaseModel, Field
-from sqlalchemy import Connection, select
+from sqlalchemy import Connection, Select, func, select
 from sqlalchemy.dialects.postgresql import distinct_on
 
 from app import conversion
@@ -31,6 +31,16 @@ class LatestFilters(BaseModel):
     source: SourceId | None = None
     rate_type: RateType | None = None
     side: Side | None = None
+
+
+class HistoryFilters(LatestFilters):
+    """Filters and page for /rates/historical. Unlike latest, base is required."""
+
+    base: CurrencyCode
+    start_date: date | None = None  # Included.
+    end_date: date | None = None  # Included.
+    limit: int = Field(default=50, ge=1, le=200)
+    offset: int = Field(default=0, ge=0)
 
 
 class RateOut(BaseModel):
@@ -75,28 +85,25 @@ def check_filters(connection: Connection, base: str | None, source: str | None) 
         raise invalid_field("query.source", "Source is not supported")
 
 
-def latest_rates(connection: Connection, filters: LatestFilters) -> list[RateOut]:
-    """The newest matching rate for each source, pair, rate type and side."""
-    r = RateObservation
-    group = (r.source_id, r.base_currency, r.quote_currency, r.rate_type, r.side)
-    query = (
-        select(
-            r.id.label("observation_id"),
-            r.source_id.label("source"),
-            r.base_currency,
-            r.quote_currency,
-            r.rate_type,
-            r.side,
-            r.rate,
-            r.effective_date,
-            r.fetched_at,
-        )
-        .where(r.quote_currency == filters.quote)
-        # PostgreSQL's DISTINCT ON keeps the first row of each group. The
-        # ORDER BY makes that the newest date, and the highest id if two match.
-        .ext(distinct_on(*group))
-        .order_by(*group, r.effective_date.desc(), r.id.desc())
-    )
+r = RateObservation
+
+# The columns every rate response uses, named as the API names them.
+RATE_COLUMNS = (
+    r.id.label("observation_id"),
+    r.source_id.label("source"),
+    r.base_currency,
+    r.quote_currency,
+    r.rate_type,
+    r.side,
+    r.rate,
+    r.effective_date,
+    r.fetched_at,
+)
+
+
+def _apply_filters(query: Select, filters: LatestFilters) -> Select:
+    """Add a WHERE condition for each filter that was given."""
+    query = query.where(r.quote_currency == filters.quote)
     if filters.base is not None:
         query = query.where(r.base_currency == filters.base)
     if filters.source is not None:
@@ -105,7 +112,50 @@ def latest_rates(connection: Connection, filters: LatestFilters) -> list[RateOut
         query = query.where(r.rate_type == filters.rate_type)
     if filters.side is not None:
         query = query.where(r.side == filters.side)
+    return query
+
+
+def latest_rates(connection: Connection, filters: LatestFilters) -> list[RateOut]:
+    """The newest matching rate for each source, pair, rate type and side."""
+    group = (r.source_id, r.base_currency, r.quote_currency, r.rate_type, r.side)
+    query = (
+        _apply_filters(select(*RATE_COLUMNS), filters)
+        # PostgreSQL's DISTINCT ON keeps the first row of each group. The
+        # ORDER BY makes that the newest date, and the highest id if two match.
+        .ext(distinct_on(*group))
+        .order_by(*group, r.effective_date.desc(), r.id.desc())
+    )
     return [RateOut(**row._mapping) for row in connection.execute(query)]
+
+
+def check_dates(filters: HistoryFilters) -> None:
+    if (
+        filters.start_date is not None
+        and filters.end_date is not None
+        and filters.start_date > filters.end_date
+    ):
+        raise invalid_field("query.start_date", "Must not be after end_date")
+
+
+def rate_history(
+    connection: Connection, filters: HistoryFilters
+) -> tuple[list[RateOut], int]:
+    """One page of matching rates, newest first, and how many match in total."""
+    matching = _apply_filters(select(*RATE_COLUMNS), filters)
+    if filters.start_date is not None:
+        matching = matching.where(r.effective_date >= filters.start_date)
+    if filters.end_date is not None:
+        matching = matching.where(r.effective_date <= filters.end_date)
+
+    total = connection.scalar(select(func.count()).select_from(matching.subquery()))
+    page = (
+        # id breaks ties between rates with the same date, so every row has
+        # one fixed place in the order and pages never overlap or skip rows.
+        matching.order_by(r.effective_date.desc(), r.id.desc())
+        .limit(filters.limit)
+        .offset(filters.offset)
+    )
+    return [RateOut(**row._mapping) for row in connection.execute(page)], total or 0
 
 
 def attribution(connection: Connection, source: str | None) -> str:

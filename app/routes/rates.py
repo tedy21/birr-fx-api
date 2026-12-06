@@ -7,7 +7,12 @@ from sqlalchemy import Connection
 
 from app import rates
 from app.db import get_connection
-from app.responses import RatesEnvelope, rates_envelope
+from app.responses import (
+    PagedRatesEnvelope,
+    RatesEnvelope,
+    paged_rates_envelope,
+    rates_envelope,
+)
 
 router = APIRouter(prefix="/api/v1")
 
@@ -28,6 +33,27 @@ def get_latest_rates(
     return rates_envelope(
         rates.latest_rates(connection, filters),
         rates.attribution(connection, filters.source),
+    )
+
+
+@router.get("/rates/historical")
+def get_rate_history(
+    connection: DbConnection,
+    filters: Annotated[rates.HistoryFilters, Query()],
+) -> PagedRatesEnvelope[rates.RateOut]:
+    """Past rates for one currency, newest first, one page at a time.
+
+    Both dates are included. `limit` is 50 by default and 200 at most.
+    """
+    rates.check_filters(connection, filters.base, filters.source)
+    rates.check_dates(filters)
+    items, total = rates.rate_history(connection, filters)
+    return paged_rates_envelope(
+        items,
+        rates.attribution(connection, filters.source),
+        total,
+        filters.limit,
+        filters.offset,
     )
 
 

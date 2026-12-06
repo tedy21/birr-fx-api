@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Identity,
+    Index,
     Integer,
     MetaData,
     Numeric,
@@ -73,6 +74,15 @@ class RateObservation(Base):
             "side",
             "effective_date",
             name="uq_rate_observations_one_per_day",
+        ),
+        # For /rates/historical: find one pair's rates already in date order.
+        # PostgreSQL can read it backwards for newest first.
+        Index(
+            "ix_rate_observations_pair_date",
+            "base_currency",
+            "quote_currency",
+            "effective_date",
+            "id",
         ),
         CheckConstraint("rate > 0", name="rate_positive"),
         CheckConstraint("base_currency <> 'ETB'", name="base_not_etb"),

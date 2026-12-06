@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import FastAPI, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger(__name__)
@@ -94,6 +95,19 @@ async def _handle_http_error(request: Request, exc: Exception) -> JSONResponse:
     return response
 
 
+async def _handle_database_unavailable(
+    request: Request, exc: Exception
+) -> JSONResponse:
+    # Log only the error type: the message can include the database address.
+    logger.warning("Database unavailable: %s", type(exc).__name__)
+    return error_response(
+        request,
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "SERVICE_UNAVAILABLE",
+        "A required service is unavailable.",
+    )
+
+
 async def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
     # Log the details for us, but send only a general message to the caller.
     logger.exception("Unexpected error", exc_info=exc)
@@ -120,4 +134,5 @@ def install_error_handling(app: FastAPI) -> None:
     app.add_exception_handler(ApiError, _handle_api_error)
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
     app.add_exception_handler(StarletteHTTPException, _handle_http_error)
+    app.add_exception_handler(OperationalError, _handle_database_unavailable)
     app.add_exception_handler(Exception, _handle_unexpected_error)

@@ -1,7 +1,8 @@
 import logging
+from collections.abc import Iterator
 from functools import lru_cache
 
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import get_settings
@@ -32,3 +33,9 @@ def database_is_available(engine: Engine) -> bool:
 
 def check_database() -> bool:
     return database_is_available(get_engine())
+
+
+def get_connection() -> Iterator[Connection]:
+    """Lend one pooled connection to a request, and return it when the request ends."""
+    with get_engine().connect() as connection:
+        yield connection

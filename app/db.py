@@ -39,3 +39,9 @@ def get_connection() -> Iterator[Connection]:
     """Lend one pooled connection to a request, and return it when the request ends."""
     with get_engine().connect() as connection:
         yield connection
+
+
+def get_transaction() -> Iterator[Connection]:
+    """Lend a connection inside a transaction; commit on success, roll back on error."""
+    with get_engine().begin() as connection:
+        yield connection

@@ -66,10 +66,15 @@ def client_with_db(db_connection, test_settings):
     from fastapi.testclient import TestClient
 
     from app.config import get_settings
-    from app.db import get_connection
+    from app.db import get_connection, get_transaction
     from app.main import app
 
+    def _test_transaction():
+        with db_connection.begin_nested():
+            yield db_connection
+
     app.dependency_overrides[get_connection] = lambda: db_connection
+    app.dependency_overrides[get_transaction] = _test_transaction
     app.dependency_overrides[get_settings] = lambda: test_settings
     yield TestClient(app)
     app.dependency_overrides.clear()

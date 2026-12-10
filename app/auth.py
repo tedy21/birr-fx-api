@@ -81,6 +81,39 @@ def create_access_token(
     )
 
 
+def verify_access_token(token: str, settings: Settings) -> int:
+    """Validate an access token's signature, algorithm, expiry and type.
+
+    Returns the authenticated user's ID, or raises 401 without leaking details.
+    """
+    unauthorized = ApiError(
+        status.HTTP_401_UNAUTHORIZED,
+        "INVALID_TOKEN",
+        "Missing or invalid access token.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret.get_secret_value(),
+            algorithms=[JWT_ALGORITHM],
+            options={"require": ["exp", "iat", "sub", "type"]},
+        )
+    except jwt.InvalidTokenError as error:
+        raise unauthorized from error
+
+    if payload.get("type") != "access":
+        raise unauthorized
+
+    subject = payload.get("sub")
+    if not isinstance(subject, str) or not subject.isascii() or not subject.isdigit():
+        raise unauthorized
+    user_id = int(subject)
+    if user_id <= 0:
+        raise unauthorized
+    return user_id
+
+
 def register_user(connection: Connection, email: str, password: str) -> UserOut:
     """Create a new user account, or fail with 409 if the email already exists.
 

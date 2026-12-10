@@ -3,6 +3,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -16,12 +17,39 @@ from sqlalchemy import Connection
 from app import auth
 from app.config import Settings, get_settings
 from app.db import get_transaction
+from app.errors import ApiError
 from app.responses import Envelope, envelope
 
 router = APIRouter(prefix="/api/v1/auth")
 
 DbTransaction = Annotated[Connection, Depends(get_transaction)]
 AppSettings = Annotated[Settings, Depends(get_settings)]
+
+_bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def require_user_id(
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)
+    ],
+    settings: AppSettings,
+) -> int:
+    """Validate `Authorization: Bearer <access_token>` and return the user ID."""
+    if (
+        credentials is None
+        or credentials.scheme.lower() != "bearer"
+        or not credentials.credentials
+    ):
+        raise ApiError(
+            status.HTTP_401_UNAUTHORIZED,
+            "INVALID_TOKEN",
+            "Missing or invalid access token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return auth.verify_access_token(credentials.credentials, settings)
+
+
+CurrentUserId = Annotated[int, Depends(require_user_id)]
 
 
 def _strip_text(value: object) -> object:

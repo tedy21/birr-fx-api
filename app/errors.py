@@ -31,12 +31,14 @@ class ApiError(Exception):
         code: str,
         message: str,
         details: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.details = details or {}
+        self.headers = headers or {}
 
 
 def invalid_field(field: str, reason: str) -> ApiError:
@@ -84,7 +86,12 @@ def _field_errors(exc: RequestValidationError) -> list[dict[str, str]]:
 
 async def _handle_api_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ApiError)
-    return error_response(request, exc.status_code, exc.code, exc.message, exc.details)
+    response = error_response(
+        request, exc.status_code, exc.code, exc.message, exc.details
+    )
+    if exc.headers:
+        response.headers.update(exc.headers)
+    return response
 
 
 async def _handle_validation_error(request: Request, exc: Exception) -> JSONResponse:

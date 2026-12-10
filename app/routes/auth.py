@@ -14,12 +14,14 @@ from pydantic import (
 from sqlalchemy import Connection
 
 from app import auth
+from app.config import Settings, get_settings
 from app.db import get_transaction
 from app.responses import Envelope, envelope
 
 router = APIRouter(prefix="/api/v1/auth")
 
 DbTransaction = Annotated[Connection, Depends(get_transaction)]
+AppSettings = Annotated[Settings, Depends(get_settings)]
 
 
 def _strip_text(value: object) -> object:
@@ -38,6 +40,11 @@ class RegisterIn(BaseModel):
     password: SecretStr = Field(min_length=12, max_length=128)
 
 
+class LoginIn(BaseModel):
+    email: NormalizedEmail
+    password: SecretStr = Field(min_length=1, max_length=128)
+
+
 @router.post(
     "/register",
     status_code=status.HTTP_201_CREATED,
@@ -54,5 +61,29 @@ def register(
     return envelope(
         auth.register_user(
             connection, payload.email, payload.password.get_secret_value()
+        )
+    )
+
+
+@router.post(
+    "/login",
+    status_code=status.HTTP_200_OK,
+    responses={
+        401: {"description": "Invalid email or password"},
+        422: {"description": "Invalid input"},
+    },
+)
+def login(
+    payload: LoginIn,
+    connection: DbTransaction,
+    settings: AppSettings,
+) -> Envelope[auth.TokenPairOut]:
+    """Log in with email and password to receive access and refresh tokens."""
+    return envelope(
+        auth.login_user(
+            connection,
+            settings,
+            payload.email,
+            payload.password.get_secret_value(),
         )
     )

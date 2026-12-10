@@ -1,18 +1,29 @@
-"""Account registration and password hashing. No HTTP code here."""
+"""Account registration, login and token helpers. No HTTP code here."""
 
-from datetime import datetime
+import hashlib
+import secrets
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Literal
 
+import jwt
 from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import status
 from pydantic import BaseModel
-from sqlalchemy import Connection
+from sqlalchemy import Connection, insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from app.config import Settings
 from app.errors import ApiError
-from app.models import User
+from app.models import RefreshToken, User
 
 # Argon2id with argon2-cffi's recommended defaults (64 MiB, 3 passes, 4 lanes).
 _password_hasher = PasswordHasher()
+# Used when an email is unknown so login timing does not reveal whether it exists.
+_DUMMY_PASSWORD_HASH = _password_hasher.hash("dummy-password-for-timing-equalization")
+
+JWT_ALGORITHM = "HS256"
 
 
 class UserOut(BaseModel):
@@ -23,9 +34,51 @@ class UserOut(BaseModel):
     created_at: datetime
 
 
+class TokenPairOut(BaseModel):
+    """Access and refresh tokens returned by login and refresh."""
+
+    access_token: str
+    refresh_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+
+
 def hash_password(password: str) -> str:
     """Hash a password with Argon2id and a fresh random salt."""
     return _password_hasher.hash(password)
+
+
+def verify_password(password_hash: str, password: str) -> bool:
+    """Verify a password against its stored Argon2 hash."""
+    try:
+        return _password_hasher.verify(password_hash, password)
+    except (VerifyMismatchError, VerificationError, InvalidHashError):
+        return False
+
+
+def hash_token(token: str) -> str:
+    """Hash a high-entropy random token with SHA-256."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def create_access_token(
+    user_id: int, settings: Settings, now: datetime | None = None
+) -> str:
+    """Issue a signed JWT access token for API key management routes."""
+    issued_at = now or datetime.now(UTC)
+    expires_at = issued_at + timedelta(minutes=settings.access_token_ttl_minutes)
+    payload = {
+        "sub": str(user_id),
+        "type": "access",
+        "iat": issued_at,
+        "exp": expires_at,
+        "jti": uuid.uuid4().hex,
+    }
+    return jwt.encode(
+        payload,
+        settings.jwt_secret.get_secret_value(),
+        algorithm=JWT_ALGORITHM,
+    )
 
 
 def register_user(connection: Connection, email: str, password: str) -> UserOut:
@@ -50,3 +103,49 @@ def register_user(connection: Connection, email: str, password: str) -> UserOut:
             "An account with this email already exists.",
         )
     return UserOut(**row._mapping)
+
+
+def login_user(
+    connection: Connection,
+    settings: Settings,
+    email: str,
+    password: str,
+    now: datetime | None = None,
+) -> TokenPairOut:
+    """Authenticate email/password and issue a 15-minute access + 7-day refresh token.
+
+    Only the SHA-256 hash of the refresh token is persisted in the database.
+    """
+    row = connection.execute(
+        select(User.id, User.password_hash).where(User.email == email)
+    ).first()
+
+    # Always run Argon2 verification so unknown emails take the same time as
+    # wrong passwords.
+    password_hash = row.password_hash if row is not None else _DUMMY_PASSWORD_HASH
+    password_ok = verify_password(password_hash, password)
+    if row is None or not password_ok:
+        raise ApiError(
+            status.HTTP_401_UNAUTHORIZED,
+            "INVALID_CREDENTIALS",
+            "Invalid email or password.",
+        )
+
+    issued_at = now or datetime.now(UTC)
+    raw_refresh_token = secrets.token_urlsafe(32)
+    refresh_expires_at = issued_at + timedelta(days=settings.refresh_token_ttl_days)
+    connection.execute(
+        insert(RefreshToken).values(
+            user_id=row.id,
+            token_hash=hash_token(raw_refresh_token),
+            family_id=uuid.uuid4(),
+            expires_at=refresh_expires_at,
+        )
+    )
+
+    access_token = create_access_token(row.id, settings, now=issued_at)
+    return TokenPairOut(
+        access_token=access_token,
+        refresh_token=raw_refresh_token,
+        expires_in=settings.access_token_ttl_minutes * 60,
+    )

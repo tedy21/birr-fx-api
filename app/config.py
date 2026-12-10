@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     # A source is stale if its newest rate is more than this many days old.
     # 4 allows for weekends and some holidays, when NBE publishes no rates.
     source_stale_after_days: int = Field(default=4, ge=1)
+    access_token_ttl_minutes: int = Field(default=15, ge=1)
+    refresh_token_ttl_days: int = Field(default=7, ge=1)
 
 
 @lru_cache

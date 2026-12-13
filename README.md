@@ -8,7 +8,7 @@
 ![Docker](https://img.shields.io/badge/Docker%20Compose-2496ED?logo=docker&logoColor=white)
 ![Status](https://img.shields.io/badge/status-in%20development-orange)
 
-> **Status: in development.** The API supports currency and source catalogs, NBE reference rate imports, latest and historical rates, conversion, import freshness, and account registration/login. API key management and Redis rate limiting remain on the roadmap.
+> **Status: in development.** The API supports currency and source catalogs, NBE reference rate imports, latest and historical rates, conversion, import freshness, account sign-in, revocable API keys, and per-key Redis rate limits.
 
 ## What's built so far
 
@@ -19,7 +19,8 @@
 - **Production-minded image**: slim Python base, cached dependency layer, locked installs with `uv`, and a non-root user
 - **CI on every push**: Ruff lint, Ruff format check and pytest, with GitHub Actions pinned to commit SHAs and credentials not persisted
 - **Reference rate API**: PostgreSQL-backed rate history, import records, currency/source catalogs, conversion, and source freshness status
-- **Account sign-in**: password registration and login with short-lived access tokens and stored refresh-token hashes
+- **Account sign-in**: password registration and login, rotating refresh tokens with replay revocation, and session logout
+- **API key access**: keys can be created and revoked by account holders; data endpoints require an active `X-API-Key` and enforce a shared Redis limit (60 requests per minute by default)
 
 ## Roadmap
 
@@ -33,7 +34,7 @@
 - [x] Paginated rate history
 - [x] Import status and data-freshness endpoint
 - [x] User accounts (JWT) and revocable API key management
-- [ ] Per-key rate limiting with Redis
+- [x] Per-key rate limiting with Redis
 
 **Out of scope:** moving money, trading currency, and individual banks' rates. NBE rates are for reference only, and bank transaction rates may differ.
 

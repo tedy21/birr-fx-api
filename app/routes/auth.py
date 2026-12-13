@@ -2,7 +2,8 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, status
+from fastapi import APIRouter, Depends, Path, Request, status
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import (
     AfterValidator,
@@ -17,7 +18,7 @@ from sqlalchemy import Connection
 from app import auth
 from app.config import Settings, get_settings
 from app.db import get_transaction
-from app.errors import ApiError
+from app.errors import ApiError, error_response
 from app.responses import Envelope, envelope
 
 router = APIRouter(prefix="/api/v1/auth")
@@ -77,6 +78,10 @@ class ApiKeyIn(BaseModel):
     name: str = Field(min_length=1, max_length=100, strip_whitespace=True)
 
 
+class RefreshIn(BaseModel):
+    refresh_token: SecretStr = Field(min_length=1, max_length=128)
+
+
 @router.post(
     "/register",
     status_code=status.HTTP_201_CREATED,
@@ -119,6 +124,36 @@ def login(
             payload.password.get_secret_value(),
         )
     )
+
+
+@router.post(
+    "/refresh",
+    responses={401: {"description": "Invalid refresh token"}},
+)
+def refresh(
+    payload: RefreshIn,
+    request: Request,
+    connection: DbTransaction,
+    settings: AppSettings,
+) -> Envelope[auth.TokenPairOut] | JSONResponse:
+    """Rotate a refresh token and revoke its family if an old token is reused."""
+    tokens = auth.refresh_user(
+        connection, settings, payload.refresh_token.get_secret_value()
+    )
+    if tokens is None:
+        return error_response(
+            request,
+            status.HTTP_401_UNAUTHORIZED,
+            "INVALID_REFRESH_TOKEN",
+            "Missing or invalid refresh token.",
+        )
+    return envelope(tokens)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(payload: RefreshIn, connection: DbTransaction) -> None:
+    """Revoke the refresh-token family and end that login session."""
+    auth.revoke_refresh_family(connection, payload.refresh_token.get_secret_value())
 
 
 @router.post("/keys", status_code=status.HTTP_201_CREATED)

@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     source_stale_after_days: int = Field(default=4, ge=1)
     access_token_ttl_minutes: int = Field(default=15, ge=1)
     refresh_token_ttl_days: int = Field(default=7, ge=1)
+    api_key_requests_per_minute: int = Field(default=60, ge=1)
 
 
 @lru_cache

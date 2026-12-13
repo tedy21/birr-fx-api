@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import Connection
 
 from app import rates
+from app.api_access import ApiAccess
 from app.db import get_connection
 from app.responses import (
     PagedRatesEnvelope,
@@ -22,6 +23,7 @@ DbConnection = Annotated[Connection, Depends(get_connection)]
 @router.get("/rates/latest")
 def get_latest_rates(
     connection: DbConnection,
+    api_key_id: ApiAccess,
     filters: Annotated[rates.LatestFilters, Query()],
 ) -> RatesEnvelope[list[rates.RateOut]]:
     """The newest rate for each source, pair, rate type and side.
@@ -39,6 +41,7 @@ def get_latest_rates(
 @router.get("/rates/historical")
 def get_rate_history(
     connection: DbConnection,
+    api_key_id: ApiAccess,
     filters: Annotated[rates.HistoryFilters, Query()],
 ) -> PagedRatesEnvelope[rates.RateOut]:
     """Past rates for one currency, newest first, one page at a time.
@@ -60,6 +63,7 @@ def get_rate_history(
 @router.get("/convert")
 def get_conversion(
     connection: DbConnection,
+    api_key_id: ApiAccess,
     query: Annotated[rates.ConvertQuery, Query()],
 ) -> RatesEnvelope[rates.ConversionOut]:
     """Convert an amount between ETB and a foreign currency.

@@ -196,6 +196,87 @@ def login_user(
     )
 
 
+def refresh_user(
+    connection: Connection,
+    settings: Settings,
+    raw_refresh_token: str,
+    now: datetime | None = None,
+) -> TokenPairOut | None:
+    """Rotate a refresh token; replay revokes every token in its family.
+
+    Return None on an invalid token so the HTTP layer can send a 401 response
+    normally, allowing the transaction containing replay revocation to commit.
+    """
+    issued_at = now or datetime.now(UTC)
+    token = connection.execute(
+        select(RefreshToken)
+        .where(RefreshToken.token_hash == hash_token(raw_refresh_token))
+        .with_for_update()
+    ).scalar_one_or_none()
+    if token is None:
+        return None
+
+    if token.used_at is not None:
+        connection.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.family_id == token.family_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=issued_at)
+        )
+        return None
+    if token.revoked_at is not None or token.expires_at <= issued_at:
+        return None
+
+    connection.execute(
+        update(RefreshToken)
+        .where(RefreshToken.id == token.id)
+        .values(used_at=issued_at)
+    )
+    next_refresh_token = secrets.token_urlsafe(32)
+    connection.execute(
+        insert(RefreshToken).values(
+            user_id=token.user_id,
+            token_hash=hash_token(next_refresh_token),
+            family_id=token.family_id,
+            expires_at=issued_at + timedelta(days=settings.refresh_token_ttl_days),
+        )
+    )
+    return TokenPairOut(
+        access_token=create_access_token(token.user_id, settings, now=issued_at),
+        refresh_token=next_refresh_token,
+        expires_in=settings.access_token_ttl_minutes * 60,
+    )
+
+
+def revoke_refresh_family(connection: Connection, raw_refresh_token: str) -> None:
+    """Revoke a refresh-token family, ending the user's current session."""
+    token = connection.execute(
+        select(RefreshToken.id, RefreshToken.family_id).where(
+            RefreshToken.token_hash == hash_token(raw_refresh_token)
+        )
+    ).first()
+    if token is None:
+        raise _invalid_refresh_token()
+    connection.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.family_id == token.family_id,
+            RefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(UTC))
+    )
+
+
+def _invalid_refresh_token() -> ApiError:
+    return ApiError(
+        status.HTTP_401_UNAUTHORIZED,
+        "INVALID_REFRESH_TOKEN",
+        "Missing or invalid refresh token.",
+    )
+
+
 def create_api_key(connection: Connection, user_id: int, name: str) -> CreatedApiKeyOut:
     """Create a high-entropy key; return plaintext once and persist only its hash."""
     raw_key = f"birr_{secrets.token_urlsafe(32)}"
@@ -252,3 +333,12 @@ def revoke_api_key(connection: Connection, user_id: int, key_id: int) -> None:
             "API_KEY_NOT_FOUND",
             "No active API key has this ID.",
         )
+
+
+def find_active_api_key(connection: Connection, raw_key: str) -> int | None:
+    """Return the key's stable ID if its secret matches an active credential."""
+    return connection.scalar(
+        select(ApiKey.id).where(
+            ApiKey.key_hash == hash_token(raw_key), ApiKey.revoked_at.is_(None)
+        )
+    )

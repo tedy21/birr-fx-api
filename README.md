@@ -8,7 +8,7 @@
 ![Docker](https://img.shields.io/badge/Docker%20Compose-2496ED?logo=docker&logoColor=white)
 ![Status](https://img.shields.io/badge/status-in%20development-orange)
 
-> **Status: in development.** The project foundation is in place (app skeleton, settings validation, Docker Compose stack, tests and CI). Only `GET /api/v1/health` is live so far. See the [roadmap](#roadmap).
+> **Status: in development.** The API supports currency and source catalogs, NBE reference rate imports, latest and historical rates, conversion, import freshness, and account registration/login. API key management and Redis rate limiting remain on the roadmap.
 
 ## What's built so far
 
@@ -18,19 +18,21 @@
 - **Docker Compose stack** with PostgreSQL 17 and Redis 8, health checks, and startup ordering. All ports are bound to `127.0.0.1` only.
 - **Production-minded image**: slim Python base, cached dependency layer, locked installs with `uv`, and a non-root user
 - **CI on every push**: Ruff lint, Ruff format check and pytest, with GitHub Actions pinned to commit SHAs and credentials not persisted
+- **Reference rate API**: PostgreSQL-backed rate history, import records, currency/source catalogs, conversion, and source freshness status
+- **Account sign-in**: password registration and login with short-lived access tokens and stored refresh-token hashes
 
 ## Roadmap
 
 - [x] Project skeleton, settings validation, health check
 - [x] Docker Compose stack (API, PostgreSQL, Redis)
 - [x] CI: lint, format check, tests
-- [ ] Database schema and migrations (SQLAlchemy + Alembic)
-- [ ] Daily import of National Bank of Ethiopia reference rates
-- [ ] Latest rates, with source, rate type, date and fetch time
-- [ ] Conversion between Birr and supported foreign currencies
-- [ ] Paginated rate history
-- [ ] Import status and data-freshness endpoint
-- [ ] User accounts (JWT) and revocable API keys
+- [x] Database schema and migrations (SQLAlchemy + Alembic)
+- [x] NBE reference rate importer (safe to rerun; schedule it daily in deployment)
+- [x] Latest rates, with source, rate type, date and fetch time
+- [x] Conversion between Birr and supported foreign currencies
+- [x] Paginated rate history
+- [x] Import status and data-freshness endpoint
+- [x] User accounts (JWT) and revocable API key management
 - [ ] Per-key rate limiting with Redis
 
 **Out of scope:** moving money, trading currency, and individual banks' rates. NBE rates are for reference only, and bank transaction rates may differ.

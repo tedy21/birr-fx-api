@@ -11,12 +11,12 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import status
 from pydantic import BaseModel
-from sqlalchemy import Connection, insert, select
+from sqlalchemy import Connection, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.config import Settings
 from app.errors import ApiError
-from app.models import RefreshToken, User
+from app.models import ApiKey, RefreshToken, User
 
 # Argon2id with argon2-cffi's recommended defaults (64 MiB, 3 passes, 4 lanes).
 _password_hasher = PasswordHasher()
@@ -41,6 +41,18 @@ class TokenPairOut(BaseModel):
     refresh_token: str
     token_type: Literal["bearer"] = "bearer"
     expires_in: int
+
+
+class ApiKeyOut(BaseModel):
+    id: int
+    name: str
+    key_prefix: str
+    created_at: datetime
+    revoked_at: datetime | None
+
+
+class CreatedApiKeyOut(ApiKeyOut):
+    key: str
 
 
 def hash_password(password: str) -> str:
@@ -182,3 +194,61 @@ def login_user(
         refresh_token=raw_refresh_token,
         expires_in=settings.access_token_ttl_minutes * 60,
     )
+
+
+def create_api_key(connection: Connection, user_id: int, name: str) -> CreatedApiKeyOut:
+    """Create a high-entropy key; return plaintext once and persist only its hash."""
+    raw_key = f"birr_{secrets.token_urlsafe(32)}"
+    key_prefix = raw_key[:12]
+    row = connection.execute(
+        insert(ApiKey)
+        .values(
+            user_id=user_id,
+            name=name,
+            key_hash=hash_token(raw_key),
+            key_prefix=key_prefix,
+        )
+        .returning(
+            ApiKey.id,
+            ApiKey.name,
+            ApiKey.key_prefix,
+            ApiKey.created_at,
+            ApiKey.revoked_at,
+        )
+    ).one()
+    return CreatedApiKeyOut(**row._mapping, key=raw_key)
+
+
+def list_api_keys(connection: Connection, user_id: int) -> list[ApiKeyOut]:
+    rows = connection.execute(
+        select(
+            ApiKey.id,
+            ApiKey.name,
+            ApiKey.key_prefix,
+            ApiKey.created_at,
+            ApiKey.revoked_at,
+        )
+        .where(ApiKey.user_id == user_id)
+        .order_by(ApiKey.id)
+    )
+    return [ApiKeyOut(**row._mapping) for row in rows]
+
+
+def revoke_api_key(connection: Connection, user_id: int, key_id: int) -> None:
+    """Revoke an owned key; use the same 404 for missing and foreign keys."""
+    row = connection.execute(
+        update(ApiKey)
+        .where(
+            ApiKey.id == key_id,
+            ApiKey.user_id == user_id,
+            ApiKey.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(UTC))
+        .returning(ApiKey.id)
+    ).first()
+    if row is None:
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            "API_KEY_NOT_FOUND",
+            "No active API key has this ID.",
+        )

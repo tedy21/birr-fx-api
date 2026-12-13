@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Path, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import (
     AfterValidator,
@@ -73,6 +73,10 @@ class LoginIn(BaseModel):
     password: SecretStr = Field(min_length=1, max_length=128)
 
 
+class ApiKeyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100, strip_whitespace=True)
+
+
 @router.post(
     "/register",
     status_code=status.HTTP_201_CREATED,
@@ -115,3 +119,32 @@ def login(
             payload.password.get_secret_value(),
         )
     )
+
+
+@router.post("/keys", status_code=status.HTTP_201_CREATED)
+def create_api_key(
+    payload: ApiKeyIn,
+    connection: DbTransaction,
+    user_id: CurrentUserId,
+) -> Envelope[auth.CreatedApiKeyOut]:
+    """Create an API key. Its secret is returned only in this response."""
+    return envelope(auth.create_api_key(connection, user_id, payload.name))
+
+
+@router.get("/keys")
+def list_api_keys(
+    connection: DbTransaction,
+    user_id: CurrentUserId,
+) -> Envelope[list[auth.ApiKeyOut]]:
+    """List key names and prefixes without exposing any key secrets."""
+    return envelope(auth.list_api_keys(connection, user_id))
+
+
+@router.delete("/keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+def revoke_api_key(
+    key_id: Annotated[int, Path(gt=0)],
+    connection: DbTransaction,
+    user_id: CurrentUserId,
+) -> None:
+    """Revoke one of the current user's active API keys."""
+    auth.revoke_api_key(connection, user_id, key_id)

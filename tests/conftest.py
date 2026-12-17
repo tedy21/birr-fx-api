@@ -1,12 +1,16 @@
 import os
+import socket
+import uuid
+from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import pytest
 from sqlalchemy import create_engine, delete, insert, text
 
-from app.models import RateObservation
+from app.models import RateObservation, User
 
 FRANKFURTER_FIXTURES = Path(__file__).parent / "fixtures" / "frankfurter"
 
@@ -61,7 +65,53 @@ def test_settings():
 
 
 @pytest.fixture
-def client_with_db(db_connection, test_settings):
+def make_api_key(db_connection):
+    """Create a user and a real API key with the app's own key code.
+
+    Returns (user_id, key_id, plaintext key). Undone with the test transaction.
+    """
+    from app.auth import create_api_key
+
+    def make() -> tuple[int, int, str]:
+        user_id = db_connection.scalar(
+            insert(User)
+            .values(
+                email=f"key-owner-{uuid.uuid4().hex}@example.com",
+                password_hash="$argon2id$stub",
+            )
+            .returning(User.id)
+        )
+        created = create_api_key(db_connection, user_id, "test key")
+        return user_id, created.id, created.key
+
+    return make
+
+
+@pytest.fixture
+def api_key(make_api_key) -> str:
+    """A valid plaintext API key for a new user."""
+    return make_api_key()[2]
+
+
+@pytest.fixture
+def rate_limit_calls(monkeypatch) -> list[str]:
+    """Replace only the Redis counter, never the API key check itself.
+
+    Each call is recorded, so tests can see whether a request was counted.
+    Tests about rate limits use real Redis instead (see real_redis_client).
+    """
+    calls: list[str] = []
+
+    def count(redis_url: str, key: str) -> tuple[int, int]:
+        calls.append(key)
+        return 1, 60
+
+    monkeypatch.setattr("app.api_access.increment_minute_counter", count)
+    return calls
+
+
+@pytest.fixture
+def client_with_db(db_connection, test_settings, api_key, rate_limit_calls):
     """Routes use the test connection, so every change is undone afterwards."""
     from fastapi.testclient import TestClient
 
@@ -76,7 +126,8 @@ def client_with_db(db_connection, test_settings):
     app.dependency_overrides[get_connection] = lambda: db_connection
     app.dependency_overrides[get_transaction] = _test_transaction
     app.dependency_overrides[get_settings] = lambda: test_settings
-    yield TestClient(app)
+    # Every request sends a real key, so the production key check still runs.
+    yield TestClient(app, headers={"X-API-Key": api_key})
     app.dependency_overrides.clear()
 
 
@@ -125,3 +176,37 @@ def _test_database_url() -> str:
 def _empty_import_tables(engine) -> None:
     with engine.begin() as connection:
         connection.execute(text("TRUNCATE rate_observations, import_runs"))
+
+
+@pytest.fixture
+def redis_url() -> Iterator[str]:
+    """A separate test Redis database, emptied before and after each test."""
+    url = os.environ.get("TEST_REDIS_URL")
+    if not url:
+        if os.environ.get("CI"):
+            pytest.fail("TEST_REDIS_URL is not set in CI")
+        pytest.skip("Set TEST_REDIS_URL to run tests that need Redis")
+    _flush_test_redis(url)
+    yield url
+    _flush_test_redis(url)
+
+
+def _flush_test_redis(url: str) -> None:
+    from app.redis_rate_limit import _command
+
+    parsed = urlsplit(url)
+    database = int(parsed.path.lstrip("/") or "0")
+    # Refuse database 0, the default most apps use, so a wrong URL cannot wipe it.
+    if database == 0:
+        pytest.fail("TEST_REDIS_URL must name a separate database, such as /15")
+    with (
+        socket.create_connection(
+            (parsed.hostname, parsed.port or 6379), timeout=2
+        ) as raw,
+        raw.makefile("rwb") as stream,
+    ):
+        if parsed.password is not None:
+            username = unquote(parsed.username) if parsed.username else "default"
+            _command(stream, "AUTH", username, unquote(parsed.password))
+        _command(stream, "SELECT", str(database))
+        _command(stream, "FLUSHDB")

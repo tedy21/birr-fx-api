@@ -58,7 +58,12 @@ def require_api_access(
             status.HTTP_429_TOO_MANY_REQUESTS,
             "RATE_LIMIT_EXCEEDED",
             "This API key has exceeded its request limit.",
-            headers={"Retry-After": str(reset_after)},
+            # A raised error drops the headers set above, so repeat them here.
+            headers={
+                "X-RateLimit-Limit": str(limit),
+                "X-RateLimit-Remaining": str(remaining),
+                "Retry-After": str(reset_after),
+            },
         )
     return key_id
 

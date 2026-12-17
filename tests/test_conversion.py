@@ -3,6 +3,8 @@ from decimal import Decimal
 import pytest
 
 from app.conversion import InvalidAmount, check_amount, convert
+from app.errors import ApiError
+from app.rates import _foreign_currency_and_direction
 
 D = Decimal
 
@@ -30,6 +32,22 @@ def test_rounds_half_up():
     # 1 × 0.125 = 0.125, exactly halfway. Half up gives 0.13.
     # Python's default, half even ("banker's rounding"), would give 0.12.
     assert convert(D("1.00"), D("0.125000"), "to_etb", 2) == D("0.13")
+
+
+def test_rounds_half_up_from_etb_too():
+    # 1 ÷ 8 = 0.125 exactly, so ETB to foreign also rounds the half up.
+    assert convert(D("1.00"), D("8.000000"), "from_etb", 2) == D("0.13")
+
+
+def test_rounds_half_up_to_a_whole_unit():
+    # 2.5 ÷ 5 = 0.5 exactly. With 0 decimal places, like JPY, that becomes 1.
+    assert convert(D("2.50"), D("5.000000"), "from_etb", 0) == D("1")
+
+
+def test_converting_there_and_back_returns_the_amount_when_exact():
+    # 100 × 161.4631 = 16146.31, and 16146.31 ÷ 161.4631 = 100 exactly.
+    there = convert(D("100.00"), D("161.463100"), "to_etb", 2)
+    assert convert(there, D("161.463100"), "from_etb", 2) == D("100.00")
 
 
 def test_rounds_just_below_half_down():
@@ -72,9 +90,42 @@ def test_the_largest_amount_and_rate_stay_exact():
     assert result == D("999999999989999999000.00")
 
 
-def test_refuses_a_rate_of_zero():
+@pytest.mark.parametrize("rate", [D("0"), D("-161.463100")])
+def test_refuses_a_rate_that_is_not_positive(rate):
     with pytest.raises(ValueError):
-        convert(D("1.00"), D("0"), "from_etb", 2)
+        convert(D("1.00"), rate, "from_etb", 2)
+
+
+def test_refuses_floats():
+    # Money is never a float: 0.1 as a float is 0.1000000000000000055...
+    with pytest.raises(TypeError):
+        convert(0.1, D("161.463100"), "to_etb", 2)
+    with pytest.raises(TypeError):
+        convert(D("1.00"), 161.4631, "to_etb", 2)
+
+
+# Which pairs can be converted
+
+
+@pytest.mark.parametrize(
+    ("from_", "to", "expected"),
+    [
+        ("USD", "ETB", ("USD", "to_etb")),
+        ("ETB", "USD", ("USD", "from_etb")),
+        ("JPY", "ETB", ("JPY", "to_etb")),
+    ],
+)
+def test_finds_the_foreign_currency_and_direction(from_, to, expected):
+    assert _foreign_currency_and_direction(from_, to) == expected
+
+
+@pytest.mark.parametrize(("from_", "to"), [("ETB", "ETB"), ("USD", "EUR")])
+def test_one_side_must_be_etb_and_the_other_foreign(from_, to):
+    with pytest.raises(ApiError) as error:
+        _foreign_currency_and_direction(from_, to)
+
+    assert error.value.status_code == 422
+    assert error.value.details["fields"][0]["field"] == "query.to"
 
 
 # Checking the amount

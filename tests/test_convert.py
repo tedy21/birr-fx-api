@@ -1,6 +1,11 @@
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import insert
+
+from app.main import app
+from app.models import RateObservation, Source
 
 URL = "/api/v1/convert"
 
@@ -151,3 +156,104 @@ def test_a_refused_amount_is_never_repeated(client_with_db, save_rates, amount):
 
     assert response.status_code == 422
     assert amount not in response.text
+
+
+def test_uses_the_standard_envelope_with_the_nbe_credit(client_with_db, save_rates):
+    save_rates(("USD", "160", date(2026, 1, 6)))
+
+    response = convert(client_with_db, from_="USD", to="ETB", amount="1")
+
+    body = response.json()
+    assert set(body) == {"data", "meta"}
+    assert set(body["meta"]) == {"timestamp", "attribution"}
+    assert datetime.fromisoformat(body["meta"]["timestamp"]).utcoffset().seconds == 0
+    assert response.headers["X-Request-ID"].startswith("req_")
+
+
+def test_a_missing_rate_uses_the_error_format(client_with_db, save_rates):
+    response = convert(client_with_db, from_="USD", to="ETB", amount="1")
+
+    assert response.status_code == 404
+    error = response.json()["error"]
+    assert set(error) == {"code", "message", "details", "request_id"}
+    assert error["request_id"] == response.headers["X-Request-ID"]
+
+
+def test_ignores_reference_rates_from_other_sources(
+    client_with_db, save_rates, db_connection
+):
+    save_rates(("USD", "160", date(2026, 1, 6)))
+    # A newer reference rate from another made-up source. Only NBE is used.
+    db_connection.execute(
+        insert(Source).values(
+            id="test_bank",
+            name="Test Bank",
+            url="https://bank.example/rates",
+            attribution="Rates: Test Bank. Made up for automated tests only.",
+        )
+    )
+    db_connection.execute(
+        insert(RateObservation).values(
+            source_id="test_bank",
+            base_currency="USD",
+            quote_currency="ETB",
+            rate_type="REFERENCE",
+            side="MID",
+            rate="999",
+            effective_date=date(2026, 1, 7),
+            fetched_at=datetime(2026, 1, 7, 9, 0, tzinfo=UTC),
+        )
+    )
+
+    response = convert(client_with_db, from_="USD", to="ETB", amount="1")
+
+    assert response.json()["data"]["source"] == "nbe"
+    assert response.json()["data"]["rate"] == "160.000000"
+    assert "Test Bank" not in response.json()["meta"]["attribution"]
+
+
+def test_accepts_the_largest_amount(client_with_db, save_rates):
+    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+
+    data = convert(
+        client_with_db, from_="USD", to="ETB", amount="1000000000.00"
+    ).json()["data"]
+
+    # 1,000,000,000 × 161.4631, exact to the cent.
+    assert (data["amount"], data["result"]) == ("1000000000.00", "161463100000.00")
+
+
+def test_only_get_is_allowed(client_with_db, save_rates):
+    response = client_with_db.post(
+        URL, json={"from": "USD", "to": "ETB", "amount": "1"}
+    )
+
+    assert response.status_code == 405
+    assert response.json()["error"]["code"] == "METHOD_NOT_ALLOWED"
+    assert response.headers["Allow"] == "GET"
+
+
+@pytest.mark.parametrize("key", [None, "birr_not-a-real-key"], ids=["missing", "wrong"])
+def test_requires_a_valid_api_key(client_with_db, save_rates, rate_limit_calls, key):
+    save_rates(("USD", "160", date(2026, 1, 6)))
+    headers = {} if key is None else {"X-API-Key": key}
+
+    # A new client, so the default valid key is not sent.
+    response = TestClient(app).get(
+        URL, params={"from": "USD", "to": "ETB", "amount": "1"}, headers=headers
+    )
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "INVALID_API_KEY"
+    assert "160.000000" not in response.text
+    assert rate_limit_calls == []
+
+
+def test_a_valid_request_is_counted_by_the_rate_limit(
+    client_with_db, save_rates, rate_limit_calls
+):
+    save_rates(("USD", "160", date(2026, 1, 6)))
+
+    convert(client_with_db, from_="USD", to="ETB", amount="1")
+
+    assert len(rate_limit_calls) == 1

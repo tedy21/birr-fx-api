@@ -1,7 +1,10 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
-from sqlalchemy import text
+from fastapi.testclient import TestClient
+from sqlalchemy import event, text
+
+from app.main import app
 
 URL = "/api/v1/rates/historical"
 DAY_1 = date(2026, 1, 1)
@@ -205,3 +208,116 @@ def test_accepts_the_largest_page(client_with_db, save_rates):
     response = client_with_db.get(URL, params={"base": "USD", "limit": 200})
 
     assert response.status_code == 200
+
+
+# Response format, filters and access
+
+
+def test_uses_the_standard_envelope_with_pagination(client_with_db, save_rates):
+    save_rates(*days(1))
+
+    response = client_with_db.get(URL, params={"base": "USD"})
+
+    body = response.json()
+    assert set(body) == {"data", "meta"}
+    assert set(body["meta"]) == {"timestamp", "attribution", "pagination"}
+    assert datetime.fromisoformat(body["meta"]["timestamp"]).utcoffset().seconds == 0
+    assert set(body["data"][0]) == {
+        "observation_id",
+        "source",
+        "base_currency",
+        "quote_currency",
+        "rate_type",
+        "side",
+        "rate",
+        "effective_date",
+        "fetched_at",
+    }
+    assert body["data"][0]["rate"] == "100.000000"  # A string, never a float.
+    assert response.headers["X-Request-ID"].startswith("req_")
+
+
+def test_one_day_is_a_range_with_the_same_start_and_end(client_with_db, save_rates):
+    save_rates(*days(3))
+
+    response = client_with_db.get(
+        URL,
+        params={"base": "USD", "start_date": "2026-01-02", "end_date": "2026-01-02"},
+    )
+
+    assert dates_of(response) == ["2026-01-02"]
+
+
+def test_a_range_with_no_rates_returns_an_empty_page(client_with_db, save_rates):
+    save_rates(*days(3))
+
+    response = client_with_db.get(
+        URL,
+        params={"base": "USD", "start_date": "2025-01-01", "end_date": "2025-12-31"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"] == []
+    assert response.json()["meta"]["pagination"]["total"] == 0
+
+
+def test_a_source_filter_keeps_only_that_source(client_with_db, save_rates):
+    save_rates(*days(2))
+
+    response = client_with_db.get(URL, params={"base": "USD", "source": "nbe"})
+
+    assert {rate["source"] for rate in response.json()["data"]} == {"nbe"}
+    assert response.json()["meta"]["pagination"]["total"] == 2
+
+
+@pytest.mark.parametrize("key", [None, "birr_not-a-real-key"], ids=["missing", "wrong"])
+def test_requires_a_valid_api_key(client_with_db, save_rates, rate_limit_calls, key):
+    save_rates(*days(1))
+    headers = {} if key is None else {"X-API-Key": key}
+
+    # A new client, so the default valid key is not sent.
+    response = TestClient(app).get(URL, params={"base": "USD"}, headers=headers)
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "INVALID_API_KEY"
+    assert "100.000000" not in response.text
+    assert rate_limit_calls == []
+
+
+# The index
+
+
+def test_the_page_query_uses_the_pair_date_index(
+    client_with_db, save_rates, db_connection
+):
+    # Realistic data: 19 foreign currencies with 2 years of daily rates each.
+    # On a tiny table PostgreSQL rightly reads every row, which proves nothing.
+    currencies = [
+        "AED", "AUD", "CAD", "CHF", "CNY", "DJF", "DKK", "EUR", "GBP", "INR",
+        "JPY", "KES", "KWD", "NOK", "SAR", "SEK", "USD", "XDR", "ZAR",
+    ]  # fmt: skip
+    for code in currencies:
+        save_rates(*days(730, base=code))
+    db_connection.execute(text("ANALYZE rate_observations"))
+
+    # Record the SQL the route really runs, so the test cannot drift from it.
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append((statement, parameters))
+
+    event.listen(db_connection, "before_cursor_execute", record)
+    try:
+        client_with_db.get(URL, params={"base": "USD", "limit": 50})
+    finally:
+        event.remove(db_connection, "before_cursor_execute", record)
+
+    [(page_sql, parameters)] = [
+        (sql, params) for sql, params in statements if "LIMIT" in sql
+    ]
+    plan = "\n".join(
+        db_connection.exec_driver_sql(f"EXPLAIN {page_sql}", parameters).scalars()
+    )
+
+    assert "ix_rate_observations_pair_date" in plan
+    assert "Seq Scan" not in plan

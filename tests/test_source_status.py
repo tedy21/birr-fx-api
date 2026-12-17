@@ -1,10 +1,11 @@
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import delete, insert
 
 from app.main import app
-from app.models import ImportRun
+from app.models import ImportRun, RateObservation, Source
 from app.source_status import addis_ababa_date, is_stale, today_in_addis_ababa
 
 URL = "/api/v1/sources/nbe/status"
@@ -164,3 +165,104 @@ def test_a_badly_formed_source_id_returns_422(status_of):
 
     assert response.status_code == 422
     assert response.json()["error"]["details"]["fields"][0]["field"] == "path.source_id"
+
+
+def test_uses_the_standard_envelope_without_a_rates_credit(status_of):
+    response = status_of()
+
+    body = response.json()
+    assert set(body) == {"data", "meta"}
+    # No rates are returned, so there is no credit to show (design section 6).
+    assert set(body["meta"]) == {"timestamp"}
+    assert datetime.fromisoformat(body["meta"]["timestamp"]).utcoffset().seconds == 0
+    assert response.headers["X-Request-ID"].startswith("req_")
+
+
+def test_never_shows_import_error_details(status_of, save_run):
+    save_run("failed", at(11))
+
+    response = status_of()
+
+    assert response.json()["data"]["last_status"] == "failed"
+    assert "feed_timeout" not in response.text
+
+
+def test_another_sources_imports_and_rates_are_not_counted(
+    status_of, save_rates, save_run, db_connection
+):
+    save_rates(("USD", "160", date(2026, 1, 2)))
+    save_run("success", at(3))
+    # A made-up second source with newer rates and imports.
+    db_connection.execute(
+        insert(Source).values(
+            id="test_bank",
+            name="Test Bank",
+            url="https://bank.example/rates",
+            attribution="Rates: Test Bank. Made up for automated tests only.",
+        )
+    )
+    db_connection.execute(
+        insert(ImportRun).values(
+            source_id="test_bank",
+            status="failed",
+            started_at=at(12),
+            finished_at=at(12, hour=9),
+            error_code="feed_timeout",
+        )
+    )
+    db_connection.execute(
+        insert(RateObservation).values(
+            source_id="test_bank",
+            base_currency="USD",
+            quote_currency="ETB",
+            rate_type="CASH",
+            side="BUYING",
+            rate="159",
+            effective_date=TODAY,
+            fetched_at=at(12),
+        )
+    )
+
+    nbe = status_of().json()["data"]
+    bank = status_of("/api/v1/sources/test_bank/status").json()["data"]
+
+    assert (nbe["last_status"], nbe["latest_effective_date"]) == (
+        "success",
+        "2026-01-02",
+    )
+    assert nbe["is_stale"] is True
+    assert (bank["last_status"], bank["last_success_at"]) == ("failed", None)
+    assert (bank["latest_effective_date"], bank["is_stale"]) == ("2026-01-12", False)
+
+
+def test_is_worked_out_again_on_every_request(status_of, save_rates):
+    save_rates(("USD", "160", TODAY - timedelta(days=10)))
+    before = status_of().json()["data"]
+
+    save_rates(("USD", "161", TODAY))
+    after = status_of().json()["data"]
+
+    assert (before["is_stale"], after["is_stale"]) == (True, False)
+    assert after["latest_effective_date"] == TODAY.isoformat()
+
+
+def test_a_new_day_can_make_a_source_stale(status_of, save_rates):
+    save_rates(("USD", "160", TODAY - timedelta(days=4)))
+    assert status_of().json()["data"]["is_stale"] is False
+
+    app.dependency_overrides[today_in_addis_ababa] = lambda: TODAY + timedelta(days=1)
+
+    assert status_of().json()["data"]["is_stale"] is True
+
+
+@pytest.mark.parametrize("key", [None, "birr_not-a-real-key"], ids=["missing", "wrong"])
+def test_requires_a_valid_api_key(status_of, rate_limit_calls, key):
+    headers = {} if key is None else {"X-API-Key": key}
+
+    # A new client, so the default valid key is not sent.
+    response = TestClient(app).get(URL, headers=headers)
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "INVALID_API_KEY"
+    assert "is_stale" not in response.text
+    assert rate_limit_calls == []

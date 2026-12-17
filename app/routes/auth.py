@@ -128,6 +128,7 @@ def login(
 
 @router.post(
     "/refresh",
+    response_model=Envelope[auth.TokenPairOut],
     responses={401: {"description": "Invalid refresh token"}},
 )
 def refresh(

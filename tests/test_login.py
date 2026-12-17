@@ -158,7 +158,7 @@ def test_login_returns_tokens_and_stores_only_refresh_hash(
 
     stored = db_connection.execute(
         select(RefreshToken).where(RefreshToken.user_id == user_id)
-    ).scalar_one()
+    ).one()
     assert stored.token_hash == hash_token(tokens["refresh_token"])
     assert stored.token_hash != tokens["refresh_token"]
     assert stored.used_at is None

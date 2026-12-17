@@ -212,7 +212,7 @@ def refresh_user(
         select(RefreshToken)
         .where(RefreshToken.token_hash == hash_token(raw_refresh_token))
         .with_for_update()
-    ).scalar_one_or_none()
+    ).one_or_none()
     if token is None:
         return None
 

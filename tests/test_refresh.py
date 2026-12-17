@@ -1,0 +1,127 @@
+import threading
+import uuid
+from collections.abc import Iterator
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import Connection, create_engine, delete, select
+
+from app.auth import hash_token, refresh_user
+from app.config import get_settings
+from app.db import get_transaction
+from app.main import app
+from app.models import RefreshToken, User
+from tests.conftest import _test_database_url
+
+REGISTER_URL = "/api/v1/auth/register"
+LOGIN_URL = "/api/v1/auth/login"
+REFRESH_URL = "/api/v1/auth/refresh"
+PASSWORD = "correct-horse-battery-staple"
+
+
+@pytest.fixture
+def committing_client(test_settings):
+    """Each request runs in a real transaction that commits, like production.
+
+    Reuse revocation must survive the commit, so the rollback-only fixture
+    would not prove anything here. The test user is deleted afterwards.
+    """
+    engine = create_engine(_test_database_url())
+    email = f"refresh-{uuid.uuid4().hex}@example.com"
+
+    def real_transaction() -> Iterator[Connection]:
+        with engine.begin() as connection:
+            yield connection
+
+    app.dependency_overrides[get_transaction] = real_transaction
+    app.dependency_overrides[get_settings] = lambda: test_settings
+    try:
+        yield TestClient(app), engine, email
+    finally:
+        app.dependency_overrides.clear()
+        with engine.begin() as connection:
+            user_ids = select(User.id).where(User.email == email)
+            connection.execute(
+                delete(RefreshToken).where(RefreshToken.user_id.in_(user_ids))
+            )
+            connection.execute(delete(User).where(User.email == email))
+        engine.dispose()
+
+
+def test_reusing_a_rotated_token_revokes_the_whole_family(committing_client):
+    client, engine, email = committing_client
+    client.post(REGISTER_URL, json={"email": email, "password": PASSWORD})
+    first = client.post(LOGIN_URL, json={"email": email, "password": PASSWORD})
+    original = first.json()["data"]["refresh_token"]
+
+    rotated = client.post(REFRESH_URL, json={"refresh_token": original})
+    assert rotated.status_code == 200
+    assert set(rotated.json()) == {"data", "meta"}
+    replacement = rotated.json()["data"]["refresh_token"]
+    assert replacement != original
+
+    reused = client.post(REFRESH_URL, json={"refresh_token": original})
+    assert reused.status_code == 401
+    assert reused.json()["error"]["request_id"] == reused.headers["X-Request-ID"]
+    assert original not in reused.text
+
+    # A new connection sees only committed data, so this proves the revocation
+    # was committed rather than rolled back with the 401.
+    with engine.connect() as connection:
+        family_id = connection.execute(
+            select(RefreshToken.family_id).where(
+                RefreshToken.token_hash == hash_token(original)
+            )
+        ).scalar_one()
+        family = connection.execute(
+            select(RefreshToken.revoked_at).where(RefreshToken.family_id == family_id)
+        ).all()
+    assert len(family) == 2
+    assert all(row.revoked_at is not None for row in family)
+
+    after = client.post(REFRESH_URL, json={"refresh_token": replacement})
+    assert after.status_code == 401
+
+
+def test_concurrent_refreshes_cannot_rotate_the_same_token_twice(
+    committing_client, test_settings
+):
+    client, engine, email = committing_client
+    client.post(REGISTER_URL, json={"email": email, "password": PASSWORD})
+    login = client.post(LOGIN_URL, json={"email": email, "password": PASSWORD})
+    token = login.json()["data"]["refresh_token"]
+
+    second_result: list[object] = []
+
+    def second_refresh() -> None:
+        with engine.begin() as connection:
+            second_result.append(refresh_user(connection, test_settings, token))
+
+    with engine.begin() as first:
+        first_pair = refresh_user(first, test_settings, token)
+        assert first_pair is not None
+
+        # The first transaction holds the row lock, so the second must wait.
+        waiting = threading.Thread(target=second_refresh)
+        waiting.start()
+        waiting.join(timeout=1)
+        assert waiting.is_alive()
+    # Leaving the block commits the first rotation and releases the lock.
+    waiting.join(timeout=10)
+    assert not waiting.is_alive()
+
+    # The second caller then sees a used token: a replay, so no new tokens.
+    assert second_result == [None]
+    with engine.connect() as connection:
+        family_id = connection.execute(
+            select(RefreshToken.family_id).where(
+                RefreshToken.token_hash == hash_token(token)
+            )
+        ).scalar_one()
+        rows = connection.execute(
+            select(RefreshToken.revoked_at).where(RefreshToken.family_id == family_id)
+        ).all()
+    assert len(rows) == 2  # Only one rotation happened.
+    assert all(row.revoked_at is not None for row in rows)
+    reused = client.post(REFRESH_URL, json={"refresh_token": first_pair.refresh_token})
+    assert reused.status_code == 401

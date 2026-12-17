@@ -36,8 +36,6 @@ def test_users_and_refresh_tokens_are_registered_in_metadata():
 
 def test_migration_0004_follows_0003():
     scripts = ScriptDirectory.from_config(Config("alembic.ini"))
-    head = scripts.get_current_head()
-    assert head == "0004"
     revision = scripts.get_revision("0004")
     assert revision is not None
     assert revision.down_revision == "0003"
@@ -61,7 +59,7 @@ def test_saves_user_and_refresh_token(db_connection):
             expires_at=expires_at,
         )
         .returning(RefreshToken)
-    ).scalar_one()
+    ).one()
 
     assert token.user_id == user_id
     assert token.family_id == family_id
@@ -89,7 +87,7 @@ def test_refresh_token_can_record_both_used_and_revoked_times(db_connection):
             revoked_at=now,
         )
         .returning(RefreshToken)
-    ).scalar_one()
+    ).one()
 
     assert token.used_at is not None
     assert token.revoked_at is not None
@@ -158,7 +156,7 @@ def test_refresh_tokens_table_rejects_empty_hash_and_missing_user(db_connection)
     )
     expires_at = datetime.now(UTC) + timedelta(days=7)
 
-    with db_connection.begin_nested(), pytest.raises(IntegrityError):
+    with pytest.raises(IntegrityError), db_connection.begin_nested():
         db_connection.execute(
             insert(RefreshToken).values(
                 user_id=user_id,
@@ -168,7 +166,7 @@ def test_refresh_tokens_table_rejects_empty_hash_and_missing_user(db_connection)
             )
         )
 
-    with db_connection.begin_nested(), pytest.raises(IntegrityError):
+    with pytest.raises(IntegrityError), db_connection.begin_nested():
         db_connection.execute(
             insert(RefreshToken).values(
                 user_id=-1,

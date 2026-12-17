@@ -108,9 +108,7 @@ def test_registers_user_and_hashes_password(client_with_db, db_connection):
     assert user_data["email"] == "alice@example.com"
     assert VALID_PASSWORD not in response.text
 
-    stored = db_connection.execute(
-        select(User).where(User.id == user_data["id"])
-    ).scalar_one()
+    stored = db_connection.execute(select(User).where(User.id == user_data["id"])).one()
     assert stored.email == "alice@example.com"
     assert stored.password_hash.startswith("$argon2id$")
     assert PasswordHasher().verify(stored.password_hash, VALID_PASSWORD) is True

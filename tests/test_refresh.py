@@ -17,6 +17,7 @@ from tests.conftest import _test_database_url
 REGISTER_URL = "/api/v1/auth/register"
 LOGIN_URL = "/api/v1/auth/login"
 REFRESH_URL = "/api/v1/auth/refresh"
+LOGOUT_URL = "/api/v1/auth/logout"
 PASSWORD = "correct-horse-battery-staple"
 
 
@@ -174,6 +175,41 @@ def test_an_expired_refresh_token_is_refused(client_with_db, db_connection):
     assert response.json()["error"]["code"] == "INVALID_REFRESH_TOKEN"
     # No replacement was saved.
     assert len(db_connection.execute(select(RefreshToken.id)).all()) == 1
+
+
+def test_logout_ends_only_that_login_session(client_with_db):
+    phone = _register_and_log_in(client_with_db, "two-devices@example.com")
+    laptop = _log_in(client_with_db, "two-devices@example.com")
+
+    response = client_with_db.post(LOGOUT_URL, json={"refresh_token": phone})
+
+    assert response.status_code == 204
+    assert response.content == b""
+    refused = client_with_db.post(REFRESH_URL, json={"refresh_token": phone})
+    assert refused.status_code == 401
+    still_works = client_with_db.post(REFRESH_URL, json={"refresh_token": laptop})
+    assert still_works.status_code == 200
+
+
+def test_logout_with_an_older_token_revokes_its_replacement(client_with_db):
+    original = _register_and_log_in(client_with_db, "older-token@example.com")
+    rotated = client_with_db.post(REFRESH_URL, json={"refresh_token": original})
+    replacement = rotated.json()["data"]["refresh_token"]
+
+    response = client_with_db.post(LOGOUT_URL, json={"refresh_token": original})
+
+    assert response.status_code == 204
+    after = client_with_db.post(REFRESH_URL, json={"refresh_token": replacement})
+    assert after.status_code == 401
+
+
+@pytest.mark.parametrize("url", [REFRESH_URL, LOGOUT_URL])
+def test_an_unknown_refresh_token_returns_401_without_echoing_it(client_with_db, url):
+    response = client_with_db.post(url, json={"refresh_token": "made-up-token"})
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "INVALID_REFRESH_TOKEN"
+    assert "made-up-token" not in response.text
 
 
 def _register_and_log_in(client: TestClient, email: str) -> str:

@@ -1,10 +1,11 @@
 import threading
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, create_engine, delete, select
+from sqlalchemy import Connection, create_engine, delete, select, update
 
 from app.auth import hash_token, refresh_user, revoke_refresh_family
 from app.config import get_settings
@@ -157,6 +158,22 @@ def test_revoking_during_a_refresh_also_revokes_the_new_token(
 
     after = client.post(REFRESH_URL, json={"refresh_token": newest.refresh_token})
     assert after.status_code == 401
+
+
+def test_an_expired_refresh_token_is_refused(client_with_db, db_connection):
+    token = _register_and_log_in(client_with_db, "expired@example.com")
+    db_connection.execute(
+        update(RefreshToken)
+        .where(RefreshToken.token_hash == hash_token(token))
+        .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+    )
+
+    response = client_with_db.post(REFRESH_URL, json={"refresh_token": token})
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "INVALID_REFRESH_TOKEN"
+    # No replacement was saved.
+    assert len(db_connection.execute(select(RefreshToken.id)).all()) == 1
 
 
 def _register_and_log_in(client: TestClient, email: str) -> str:

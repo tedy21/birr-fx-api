@@ -198,6 +198,8 @@ class ApiKey(Base):
         Index("ix_api_keys_user_id", "user_id"),
         CheckConstraint("length(name) BETWEEN 1 AND 100", name="name_length"),
         CheckConstraint("length(key_hash) = 64", name="key_hash_length"),
+        # A key without an expiry date passes this check.
+        CheckConstraint("expires_at > created_at", name="expires_after_creation"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -208,4 +210,6 @@ class ApiKey(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # NULL means the key never expires.
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

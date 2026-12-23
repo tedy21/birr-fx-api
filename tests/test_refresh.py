@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Connection, create_engine, delete, select
 
-from app.auth import hash_token, refresh_user
+from app.auth import hash_token, refresh_user, revoke_refresh_family
 from app.config import get_settings
 from app.db import get_transaction
 from app.main import app
@@ -125,3 +125,45 @@ def test_concurrent_refreshes_cannot_rotate_the_same_token_twice(
     assert all(row.revoked_at is not None for row in rows)
     reused = client.post(REFRESH_URL, json={"refresh_token": first_pair.refresh_token})
     assert reused.status_code == 401
+
+
+@pytest.mark.parametrize("second_action", ["replay", "logout"])
+def test_revoking_during_a_refresh_also_revokes_the_new_token(
+    committing_client, test_settings, second_action
+):
+    client, engine, email = committing_client
+    original = _register_and_log_in(client, email)
+    rotated = client.post(REFRESH_URL, json={"refresh_token": original})
+    current = rotated.json()["data"]["refresh_token"]
+
+    def revoke() -> None:
+        with engine.begin() as connection:
+            if second_action == "replay":
+                refresh_user(connection, test_settings, original)
+            else:
+                revoke_refresh_family(connection, current)
+
+    with engine.begin() as first:
+        newest = refresh_user(first, test_settings, current)
+        assert newest is not None
+
+        # The newest token is not committed yet, so the revocation must wait for it.
+        waiting = threading.Thread(target=revoke)
+        waiting.start()
+        waiting.join(timeout=1)
+        assert waiting.is_alive()
+    waiting.join(timeout=10)
+    assert not waiting.is_alive()
+
+    after = client.post(REFRESH_URL, json={"refresh_token": newest.refresh_token})
+    assert after.status_code == 401
+
+
+def _register_and_log_in(client: TestClient, email: str) -> str:
+    client.post(REGISTER_URL, json={"email": email, "password": PASSWORD})
+    return _log_in(client, email)
+
+
+def _log_in(client: TestClient, email: str) -> str:
+    response = client.post(LOGIN_URL, json={"email": email, "password": PASSWORD})
+    return response.json()["data"]["refresh_token"]

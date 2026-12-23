@@ -208,13 +208,13 @@ def refresh_user(
     normally, allowing the transaction containing replay revocation to commit.
     """
     issued_at = now or datetime.now(UTC)
-    token = connection.execute(
-        select(RefreshToken)
-        .where(RefreshToken.token_hash == hash_token(raw_refresh_token))
-        .with_for_update()
-    ).one_or_none()
-    if token is None:
+    token_hash = hash_token(raw_refresh_token)
+    if _lock_token_family(connection, token_hash) is None:
         return None
+    # Read the token only after locking, so its used and revoked times are current.
+    token = connection.execute(
+        select(RefreshToken).where(RefreshToken.token_hash == token_hash)
+    ).one()
 
     if token.used_at is not None:
         connection.execute(
@@ -252,21 +252,39 @@ def refresh_user(
 
 def revoke_refresh_family(connection: Connection, raw_refresh_token: str) -> None:
     """Revoke a refresh-token family, ending the user's current session."""
-    token = connection.execute(
-        select(RefreshToken.id, RefreshToken.family_id).where(
-            RefreshToken.token_hash == hash_token(raw_refresh_token)
-        )
-    ).first()
-    if token is None:
+    family_id = _lock_token_family(connection, hash_token(raw_refresh_token))
+    if family_id is None:
         raise _invalid_refresh_token()
     connection.execute(
         update(RefreshToken)
         .where(
-            RefreshToken.family_id == token.family_id,
+            RefreshToken.family_id == family_id,
             RefreshToken.revoked_at.is_(None),
         )
         .values(revoked_at=datetime.now(UTC))
     )
+
+
+def _lock_token_family(connection: Connection, token_hash: str) -> uuid.UUID | None:
+    """Make refresh, replay and logout for one login session take turns.
+
+    Every family keeps its first token, so locking that row locks the family.
+    Locking only the submitted token would let a refresh in progress add a new
+    token that a revocation at the same moment cannot see.
+    """
+    family_id = connection.scalar(
+        select(RefreshToken.family_id).where(RefreshToken.token_hash == token_hash)
+    )
+    if family_id is None:
+        return None
+    connection.execute(
+        select(RefreshToken.id)
+        .where(RefreshToken.family_id == family_id)
+        .order_by(RefreshToken.id)
+        .limit(1)
+        .with_for_update()
+    )
+    return family_id
 
 
 def _invalid_refresh_token() -> ApiError:

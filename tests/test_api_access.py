@@ -73,7 +73,7 @@ def test_a_user_cannot_revoke_another_users_key(
     other_token = create_access_token(other_user_id, test_settings)
 
     response = client_with_db.delete(
-        f"/api/v1/auth/keys/{key_id}",
+        f"/api/v1/auth/api-keys/{key_id}",
         headers={"Authorization": f"Bearer {other_token}"},
     )
 
@@ -89,7 +89,7 @@ def test_a_user_lists_only_their_own_keys(client_with_db, make_api_key, test_set
     token = create_access_token(my_user_id, test_settings)
 
     response = client_with_db.get(
-        "/api/v1/auth/keys", headers={"Authorization": f"Bearer {token}"}
+        "/api/v1/auth/api-keys", headers={"Authorization": f"Bearer {token}"}
     )
 
     assert response.status_code == 200

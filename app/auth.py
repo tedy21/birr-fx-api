@@ -4,14 +4,14 @@ import hashlib
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Annotated, Literal
 
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import status
-from pydantic import BaseModel
-from sqlalchemy import Connection, insert, select, update
+from pydantic import AfterValidator, BaseModel
+from sqlalchemy import Connection, func, insert, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.config import Settings
@@ -43,15 +43,24 @@ class TokenPairOut(BaseModel):
     expires_in: int
 
 
+# PostgreSQL returns times in its session's time zone. Responses always use UTC.
+UtcDatetime = Annotated[datetime, AfterValidator(lambda value: value.astimezone(UTC))]
+
+
 class ApiKeyOut(BaseModel):
+    """Safe details of an API key. Never includes the key or its hash."""
+
     id: int
     name: str
     key_prefix: str
-    created_at: datetime
-    revoked_at: datetime | None
+    created_at: UtcDatetime
+    expires_at: UtcDatetime | None  # None means the key never expires.
+    revoked_at: UtcDatetime | None
 
 
 class CreatedApiKeyOut(ApiKeyOut):
+    """A new key's details with the key itself. Only creation returns this."""
+
     key: str
 
 
@@ -312,6 +321,7 @@ def create_api_key(connection: Connection, user_id: int, name: str) -> CreatedAp
             ApiKey.name,
             ApiKey.key_prefix,
             ApiKey.created_at,
+            ApiKey.expires_at,
             ApiKey.revoked_at,
         )
     ).one()
@@ -319,22 +329,33 @@ def create_api_key(connection: Connection, user_id: int, name: str) -> CreatedAp
 
 
 def list_api_keys(connection: Connection, user_id: int) -> list[ApiKeyOut]:
+    """List a user's active keys: not revoked, and not yet expired."""
     rows = connection.execute(
         select(
             ApiKey.id,
             ApiKey.name,
             ApiKey.key_prefix,
             ApiKey.created_at,
+            ApiKey.expires_at,
             ApiKey.revoked_at,
         )
-        .where(ApiKey.user_id == user_id)
+        .where(
+            ApiKey.user_id == user_id,
+            ApiKey.revoked_at.is_(None),
+            # PostgreSQL's clock decides, so every API server agrees.
+            or_(ApiKey.expires_at.is_(None), ApiKey.expires_at > func.now()),
+        )
         .order_by(ApiKey.id)
     )
     return [ApiKeyOut(**row._mapping) for row in rows]
 
 
 def revoke_api_key(connection: Connection, user_id: int, key_id: int) -> None:
-    """Revoke an owned key; use the same 404 for missing and foreign keys."""
+    """Revoke an owned key; use the same 404 for missing and foreign keys.
+
+    One UPDATE checks and revokes together. If two arrive at once, PostgreSQL makes
+    the second wait and check again, so it finds nothing to revoke and gets the 404.
+    """
     row = connection.execute(
         update(ApiKey)
         .where(

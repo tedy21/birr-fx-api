@@ -23,7 +23,11 @@ from app.responses import Envelope, envelope
 
 router = APIRouter(prefix="/api/v1/auth")
 
-DbTransaction = Annotated[Connection, Depends(get_transaction)]
+MAX_BIGINT = 2**63 - 1  # The largest ID PostgreSQL can store or compare.
+
+# "function" commits before the response is sent. FastAPI's default commits after
+# it, so a failed commit could follow a success that shows an unsaved API key.
+DbTransaction = Annotated[Connection, Depends(get_transaction, scope="function")]
 AppSettings = Annotated[Settings, Depends(get_settings)]
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -64,6 +68,21 @@ NormalizedEmail = Annotated[
 ]
 
 
+def _require_printable(value: str) -> str:
+    # Also refuses NUL, which PostgreSQL text columns cannot store.
+    if not value.isprintable():
+        raise ValueError("Must contain only printable characters")
+    return value
+
+
+ApiKeyName = Annotated[
+    str,
+    BeforeValidator(_strip_text),
+    Field(min_length=1, max_length=100),
+    AfterValidator(_require_printable),
+]
+
+
 class RegisterIn(BaseModel):
     email: NormalizedEmail
     password: SecretStr = Field(min_length=12, max_length=128)
@@ -75,7 +94,7 @@ class LoginIn(BaseModel):
 
 
 class ApiKeyIn(BaseModel):
-    name: str = Field(min_length=1, max_length=100, strip_whitespace=True)
+    name: ApiKeyName
 
 
 class RefreshIn(BaseModel):
@@ -157,7 +176,7 @@ def logout(payload: RefreshIn, connection: DbTransaction) -> None:
     auth.revoke_refresh_family(connection, payload.refresh_token.get_secret_value())
 
 
-@router.post("/keys", status_code=status.HTTP_201_CREATED)
+@router.post("/api-keys", status_code=status.HTTP_201_CREATED)
 def create_api_key(
     payload: ApiKeyIn,
     connection: DbTransaction,
@@ -167,20 +186,31 @@ def create_api_key(
     return envelope(auth.create_api_key(connection, user_id, payload.name))
 
 
-@router.get("/keys")
+@router.get("/api-keys")
 def list_api_keys(
     connection: DbTransaction,
     user_id: CurrentUserId,
 ) -> Envelope[list[auth.ApiKeyOut]]:
-    """List key names and prefixes without exposing any key secrets."""
+    """List your active API keys. Revoked and expired keys are left out.
+
+    Neither the key nor its hash is ever returned: use `key_prefix` to tell
+    keys apart.
+    """
     return envelope(auth.list_api_keys(connection, user_id))
 
 
-@router.delete("/keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/api-keys/{key_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={404: {"description": "Not your key, or already revoked"}},
+)
 def revoke_api_key(
-    key_id: Annotated[int, Path(gt=0)],
+    key_id: Annotated[int, Path(gt=0, le=MAX_BIGINT)],
     connection: DbTransaction,
     user_id: CurrentUserId,
 ) -> None:
-    """Revoke one of the current user's active API keys."""
+    """Revoke one of your API keys. It stops working at once, permanently.
+
+    Revoking it again returns 404, the same as a key that is not yours.
+    """
     auth.revoke_api_key(connection, user_id, key_id)

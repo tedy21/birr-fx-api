@@ -10,6 +10,7 @@ from typing import BinaryIO
 from urllib.parse import unquote, urlsplit
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import create_engine, delete, insert, text
 
 from app.models import RateObservation, User
@@ -60,7 +61,8 @@ def test_settings():
     return Settings(
         _env_file=None,
         database_url="postgresql+psycopg://unused@localhost/unused",
-        redis_url="redis://localhost:6379/0",
+        # Nothing listens here, so a test can never count in a developer's Redis.
+        redis_url="redis://127.0.0.1:1/0",
         jwt_secret="test-only-secret-that-is-long-enough",
         rates_source_url="https://feed.example/rates",
     )
@@ -97,18 +99,18 @@ def api_key(make_api_key) -> str:
 
 @pytest.fixture
 def rate_limit_calls(monkeypatch) -> list[str]:
-    """Replace only the Redis counter, never the API key check itself.
+    """Replace only the Redis counter, never the checks around it.
 
     Each call is recorded, so tests can see whether a request was counted.
     Tests about rate limits use real Redis instead (see real_redis_client).
     """
     calls: list[str] = []
 
-    def count(redis_url: str, key: str) -> tuple[int, int]:
+    def count(redis_url: str, key: str, window_seconds: int) -> tuple[int, int]:
         calls.append(key)
-        return 1, 60
+        return 1, window_seconds
 
-    monkeypatch.setattr("app.api_access.increment_minute_counter", count)
+    monkeypatch.setattr("app.rate_limit.increment_window_counter", count)
     return calls
 
 
@@ -131,6 +133,21 @@ def client_with_db(db_connection, test_settings, api_key, rate_limit_calls):
     # Every request sends a real key, so the production key check still runs.
     yield TestClient(app, headers={"X-API-Key": api_key})
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def real_redis_client(client_with_db, redis_url, test_settings, monkeypatch):
+    """The usual client, but with the real counter and the test Redis."""
+    from app.config import get_settings
+    from app.main import app
+    from app.redis_rate_limit import increment_window_counter
+
+    monkeypatch.setattr(
+        "app.rate_limit.increment_window_counter", increment_window_counter
+    )
+    settings = test_settings.model_copy(update={"redis_url": SecretStr(redis_url)})
+    app.dependency_overrides[get_settings] = lambda: settings
+    return client_with_db
 
 
 @pytest.fixture

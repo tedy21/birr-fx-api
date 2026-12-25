@@ -22,6 +22,7 @@ from app import auth
 from app.config import Settings, get_settings
 from app.db import get_transaction
 from app.errors import ApiError, error_response
+from app.rate_limit import limit_logins, limit_registrations
 from app.responses import Envelope, envelope
 
 router = APIRouter(prefix="/api/v1/auth")
@@ -136,9 +137,13 @@ class RefreshIn(BaseModel):
 @router.post(
     "/register",
     status_code=status.HTTP_201_CREATED,
+    # Runs before the other dependencies, so a refused request never opens a
+    # database connection or hashes a password.
+    dependencies=[Depends(limit_registrations)],
     responses={
         409: {"description": "Email already registered"},
         422: {"description": "Invalid input"},
+        429: {"description": "Too many attempts from this IP address"},
     },
 )
 def register(
@@ -156,9 +161,11 @@ def register(
 @router.post(
     "/login",
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(limit_logins)],  # Also runs first, as for /register.
     responses={
         401: {"description": "Invalid email or password"},
         422: {"description": "Invalid input"},
+        429: {"description": "Too many attempts from this IP address"},
     },
 )
 def login(

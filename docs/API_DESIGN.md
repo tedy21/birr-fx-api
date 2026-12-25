@@ -239,7 +239,9 @@ Set limits through environment variables. These are the starting values:
 - Check that an API key is valid before counting its request. Missing, unknown, revoked and expired keys are never counted.
 - Add `X-RateLimit-Limit` and `X-RateLimit-Remaining` to every response to a counted request, including errors such as 404 and 422. Add `Retry-After` to 429 responses: the whole seconds until the window ends, rounded up, so waiting that long is always enough.
 - If Redis is unavailable, limited routes return 503.
-- Trust forwarded IP addresses only when they come from the host's proxy.
+- For login and registration, count every attempt, including successful and invalid ones. Only malformed JSON is not counted, because it is refused earlier. Check the limit first, so a refused attempt opens no database connection and hashes no password.
+- Trust forwarded IP addresses only when they come from the host's proxy. Uvicorn does this: `FORWARDED_ALLOW_IPS` lists the trusted proxies, and it takes the last address in `X-Forwarded-For` that is not one of them. Entries to the left can be fake. The app refuses to start if the list trusts every address, such as `*`.
+- Count IPv6 clients by their /64 network, because one user usually has all of its addresses.
 
 ## 10. Cache
 

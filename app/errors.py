@@ -72,7 +72,7 @@ def error_response(
         }
     }
     headers = {REQUEST_ID_HEADER: request_id}
-    # A counted request shows its limit even if it fails. See app.api_access.
+    # A counted request shows its limit even if it fails. See app.rate_limit.
     headers |= getattr(request.state, "rate_limit_headers", {})
     return JSONResponse(body, status_code=status_code, headers=headers)
 

@@ -12,7 +12,7 @@ The full design is in [API_DESIGN.md](API_DESIGN.md). **Read only the part you n
 
 The weeks are a guide, not a deadline.
 
-**Current step: 5.6**
+**Current step: 5.7**
 
 ## Week 0: Plan and repository
 
@@ -123,7 +123,7 @@ Design: [sections 8 to 10](API_DESIGN.md#8-security).
 - [ ] 6.2 Check that the repository and logs contain no passwords, tokens or keys
 - [ ] 6.3 Reach at least 80% line coverage and cover every authentication and rate-limit path
 - [ ] 6.4 **Before making real rates public,** check NBE's terms, its reply and the source credit again. Record the final decision in `docs/DATA_SOURCE.md`. Then create the hosted services and set their secrets outside the repository
-- [ ] 6.5 After CI passes on `main`, apply migrations and then deploy over HTTPS
+- [ ] 6.5 After CI passes on `main`, apply migrations and then deploy over HTTPS. Set `FORWARDED_ALLOW_IPS` to the host's proxies, then send a request with a fake `X-Forwarded-For` and check that the server log shows your real IP address
 - [ ] 6.6 Schedule the daily NBE import with GitHub Actions and make failures visible
 - [ ] 6.7 Check that 95% of rate requests finish within 500 ms while the server is awake
 - [ ] 6.8 Add examples to `/docs` and `/redoc`

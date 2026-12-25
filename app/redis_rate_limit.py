@@ -5,8 +5,6 @@ import socket
 import ssl
 from urllib.parse import unquote, urlsplit
 
-WINDOW_MS = 60_000
-
 # Redis runs a script as one step, so no other command can run in the middle and a
 # counter can never be left without an expiry. PTTL is negative for a counter that
 # has none: normally a new one, whose window starts now.
@@ -62,8 +60,10 @@ def _read_response(stream):
     raise RedisUnavailable("invalid Redis response")
 
 
-def increment_minute_counter(redis_url: str, key: str) -> tuple[int, int]:
-    """Count one request in a 60-second window that starts with the first one.
+def increment_window_counter(
+    redis_url: str, key: str, window_seconds: int
+) -> tuple[int, int]:
+    """Count one request in a window that starts with the first one.
 
     Returns the count and the whole seconds until the window ends, rounded up so
     that waiting that long is always enough.
@@ -93,7 +93,7 @@ def increment_minute_counter(redis_url: str, key: str) -> tuple[int, int]:
                 if database:
                     _command(stream, "SELECT", str(database))
                 count, ms_left = _command(
-                    stream, "EVAL", _COUNT_SCRIPT, "1", key, str(WINDOW_MS)
+                    stream, "EVAL", _COUNT_SCRIPT, "1", key, str(window_seconds * 1000)
                 )
         return int(count), max(1, math.ceil(int(ms_left) / 1000))
     except (OSError, ValueError, TypeError) as error:

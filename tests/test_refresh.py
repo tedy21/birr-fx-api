@@ -22,7 +22,7 @@ PASSWORD = "correct-horse-battery-staple"
 
 
 @pytest.fixture
-def committing_client(test_settings):
+def committing_client(test_settings, rate_limit_calls):
     """Each request runs in a real transaction that commits, like production.
 
     Reuse revocation must survive the commit, so the rollback-only fixture

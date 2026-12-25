@@ -1,6 +1,7 @@
+import ipaddress
 from functools import lru_cache
 
-from pydantic import Field, HttpUrl, SecretStr
+from pydantic import Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +22,31 @@ class Settings(BaseSettings):
     access_token_ttl_minutes: int = Field(default=15, ge=1)
     refresh_token_ttl_days: int = Field(default=7, ge=1)
     api_key_requests_per_minute: int = Field(default=60, ge=1)
+    # Both are counted for each client IP address.
+    login_attempts_per_minute: int = Field(default=10, ge=1)
+    registration_attempts_per_hour: int = Field(default=5, ge=1)
+    # Uvicorn reads this variable itself, to decide which proxies may tell it the
+    # client's IP address. It is here only so that an unsafe value stops startup.
+    forwarded_allow_ips: str = "127.0.0.1,::1"
+
+    @field_validator("forwarded_allow_ips")
+    @classmethod
+    def _trust_only_named_proxies(cls, value: str) -> str:
+        """Refuse "*", which lets anyone fake an address and avoid the IP limits.
+
+        Some hosts set it by default, such as Render for its Python runtime.
+        """
+        for item in value.split(","):
+            try:
+                network = ipaddress.ip_network(item.strip())
+            except ValueError:
+                network = None
+            if network is None or network.prefixlen == 0:
+                raise ValueError(
+                    "Must list the proxies' IP addresses or networks, separated by"
+                    " commas. It cannot trust every address"
+                )
+        return value
 
 
 @lru_cache

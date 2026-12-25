@@ -55,3 +55,35 @@ def test_secrets_are_hidden_when_settings_are_printed():
 
     assert VALID_SETTINGS["JWT_SECRET"] not in text
     assert "test-password" not in text
+
+
+def test_login_and_registration_limits_have_safe_defaults(monkeypatch):
+    settings = load_settings()
+    assert settings.login_attempts_per_minute == 10
+    assert settings.registration_attempts_per_hour == 5
+
+    monkeypatch.setenv("LOGIN_ATTEMPTS_PER_MINUTE", "0")
+    with pytest.raises(ValidationError):
+        load_settings()
+
+
+@pytest.mark.parametrize(
+    "value", ["127.0.0.1", "10.0.0.0/8", "10.0.0.5, 172.16.0.0/12,2001:db8::/32"]
+)
+def test_named_proxies_can_be_trusted(monkeypatch, value):
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", value)
+
+    assert load_settings().forwarded_allow_ips == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["*", "10.0.0.5,*", "0.0.0.0/0", "::/0", "", "my-proxy", "10.0.0.1/8", "10.0.0.5,"],
+)
+def test_trusting_every_or_an_unclear_proxy_stops_startup(monkeypatch, value):
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", value)
+
+    with pytest.raises(ValidationError) as error:
+        load_settings()
+
+    assert error.value.errors()[0]["loc"] == ("forwarded_allow_ips",)

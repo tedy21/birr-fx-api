@@ -24,7 +24,7 @@ VALID_PASSWORD = "correct-horse-battery-staple"
 
 
 @pytest.fixture
-def validation_client(test_settings):
+def validation_client(test_settings, rate_limit_calls):
     """A client for input validation tests that never touch the database."""
 
     def unused_transaction():
@@ -99,7 +99,7 @@ def test_rejects_invalid_json_without_echoing_password(validation_client):
     assert "secret-password-123" not in response.text
 
 
-def test_returns_503_when_database_is_down(test_settings):
+def test_returns_503_when_database_is_down(test_settings, rate_limit_calls):
     def database_down():
         raise OperationalError("SELECT", {}, Exception("host=secret-db-host"))
 

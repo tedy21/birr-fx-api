@@ -14,12 +14,12 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import delete, func, insert, update
 
-from app.api_access import increment_minute_counter as real_counter
 from app.auth import create_access_token, create_api_key, revoke_api_key
 from app.config import get_settings
 from app.db import build_engine, check_database, get_connection
 from app.main import app
 from app.models import ApiKey, User
+from app.redis_rate_limit import increment_window_counter
 from tests.conftest import _test_database_url
 
 DATA_URL = "/api/v1/currencies"
@@ -40,15 +40,6 @@ def limit_headers(response) -> dict[str, str]:
 
 def shows_remaining(remaining: int) -> dict[str, str]:
     return {"x-ratelimit-limit": "60", "x-ratelimit-remaining": str(remaining)}
-
-
-@pytest.fixture
-def real_redis_client(client_with_db, redis_url, test_settings, monkeypatch):
-    """The usual client, but with the real counter and the test Redis."""
-    monkeypatch.setattr("app.api_access.increment_minute_counter", real_counter)
-    settings = test_settings.model_copy(update={"redis_url": SecretStr(redis_url)})
-    app.dependency_overrides[get_settings] = lambda: settings
-    return client_with_db
 
 
 # The limit and its headers
@@ -272,7 +263,10 @@ def test_simultaneous_requests_get_exactly_60_successes_per_key(
 def test_simultaneous_counts_are_never_lost_or_repeated(redis_url):
     with ThreadPoolExecutor(max_workers=50) as pool:
         results = list(
-            pool.map(lambda _: real_counter(redis_url, "birr:rate:same"), range(200))
+            pool.map(
+                lambda _: increment_window_counter(redis_url, "birr:rate:same", 60),
+                range(200),
+            )
         )
 
     assert sorted(count for count, _ in results) == list(range(1, 201))
@@ -288,7 +282,7 @@ def test_nobody_ever_sees_a_counter_without_an_expiry(redis_url, redis_command):
 
     def keep_counting() -> None:
         while not stop.is_set():
-            real_counter(redis_url, "birr:rate:watched")
+            increment_window_counter(redis_url, "birr:rate:watched", 60)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         workers = [pool.submit(keep_counting) for _ in range(4)]

@@ -12,7 +12,7 @@ The full design is in [API_DESIGN.md](API_DESIGN.md). **Read only the part you n
 
 The weeks are a guide, not a deadline.
 
-**Current step: 5.5**
+**Current step: 5.6**
 
 ## Week 0: Plan and repository
 

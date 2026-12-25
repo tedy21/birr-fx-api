@@ -9,6 +9,8 @@ from app.models import RateObservation, Source
 
 URL = "/api/v1/convert"
 
+# Every rate in this file is made up. 123.4567 is not a real NBE rate.
+
 
 def convert(client, **params):
     return client.get(URL, params={"from": params.pop("from_"), **params})
@@ -39,12 +41,12 @@ def test_converts_a_foreign_currency_to_etb(client_with_db, save_rates):
 
 
 def test_converts_etb_to_a_foreign_currency(client_with_db, save_rates):
-    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+    save_rates(("USD", "123.4567", date(2026, 1, 6)))
 
     data = convert(client_with_db, from_="ETB", to="USD", amount="100").json()["data"]
 
-    # 100 ÷ 161.4631 = 0.6193... The rate is still the USD/ETB rate.
-    assert (data["result"], data["base_currency"]) == ("0.62", "USD")
+    # 100 ÷ 123.4567 = 0.8100... The rate is still the USD/ETB rate.
+    assert (data["result"], data["base_currency"]) == ("0.81", "USD")
 
 
 def test_uses_the_newest_reference_rate_only(client_with_db, save_rates):
@@ -66,7 +68,7 @@ def test_rounds_to_the_target_currencys_decimal_places(client_with_db, save_rate
 
 
 def test_a_very_small_amount_can_round_to_zero(client_with_db, save_rates):
-    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+    save_rates(("USD", "123.4567", date(2026, 1, 6)))
 
     data = convert(client_with_db, from_="ETB", to="USD", amount="0.01").json()["data"]
 
@@ -213,14 +215,14 @@ def test_ignores_reference_rates_from_other_sources(
 
 
 def test_accepts_the_largest_amount(client_with_db, save_rates):
-    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+    save_rates(("USD", "123.4567", date(2026, 1, 6)))
 
     data = convert(
         client_with_db, from_="USD", to="ETB", amount="1000000000.00"
     ).json()["data"]
 
-    # 1,000,000,000 × 161.4631, exact to the cent.
-    assert (data["amount"], data["result"]) == ("1000000000.00", "161463100000.00")
+    # 1,000,000,000 × 123.4567, exact to the cent.
+    assert (data["amount"], data["result"]) == ("1000000000.00", "123456700000.00")
 
 
 def test_only_get_is_allowed(client_with_db, save_rates):

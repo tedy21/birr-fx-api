@@ -1,12 +1,31 @@
 """A small RESP client for the single atomic Redis command used by rate limits."""
 
+import math
 import socket
 import ssl
 from urllib.parse import unquote, urlsplit
 
+WINDOW_MS = 60_000
+
+# Redis runs a script as one step, so no other command can run in the middle and a
+# counter can never be left without an expiry. PTTL is negative for a counter that
+# has none: normally a new one, whose window starts now.
+_COUNT_SCRIPT = """
+local count = redis.call('INCR', KEYS[1])
+local ms_left = redis.call('PTTL', KEYS[1])
+if ms_left < 0 then
+  ms_left = tonumber(ARGV[1])
+  redis.call('PEXPIRE', KEYS[1], ms_left)
+end
+return {count, ms_left}
+"""
+
 
 class RedisUnavailable(Exception):
-    """Redis could not be reached or returned an error."""
+    """Redis could not be reached or returned an error.
+
+    The message is safe to log: it never includes the address or password.
+    """
 
 
 def _encode_command(*parts: str) -> bytes:
@@ -44,7 +63,11 @@ def _read_response(stream):
 
 
 def increment_minute_counter(redis_url: str, key: str) -> tuple[int, int]:
-    """Atomically increment a fixed 60 second window and return count and TTL."""
+    """Count one request in a 60-second window that starts with the first one.
+
+    Returns the count and the whole seconds until the window ends, rounded up so
+    that waiting that long is always enough.
+    """
     parsed = urlsplit(redis_url)
     if parsed.scheme not in {"redis", "rediss"} or not parsed.hostname:
         raise RedisUnavailable("invalid Redis URL")
@@ -69,15 +92,15 @@ def increment_minute_counter(redis_url: str, key: str) -> tuple[int, int]:
                     _command(stream, "AUTH", username, unquote(parsed.password))
                 if database:
                     _command(stream, "SELECT", str(database))
-                script = (
-                    "local n=redis.call('INCR',KEYS[1]); "
-                    "if n==1 then redis.call('EXPIRE',KEYS[1],60) end; "
-                    "return {n,redis.call('TTL',KEYS[1])}"
+                count, ms_left = _command(
+                    stream, "EVAL", _COUNT_SCRIPT, "1", key, str(WINDOW_MS)
                 )
-                result = _command(stream, "EVAL", script, "1", key)
-        return int(result[0]), max(1, int(result[1]))
-    except (OSError, ValueError, TypeError, IndexError) as error:
-        raise RedisUnavailable("Redis request failed") from error
+        return int(count), max(1, math.ceil(int(ms_left) / 1000))
+    except (OSError, ValueError, TypeError) as error:
+        # Only the type: the error's own message can include the address.
+        raise RedisUnavailable(
+            f"Redis request failed: {type(error).__name__}"
+        ) from error
 
 
 def _command(stream, *parts: str):

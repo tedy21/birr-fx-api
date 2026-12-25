@@ -71,9 +71,10 @@ def error_response(
             "request_id": request_id,
         }
     }
-    return JSONResponse(
-        body, status_code=status_code, headers={REQUEST_ID_HEADER: request_id}
-    )
+    headers = {REQUEST_ID_HEADER: request_id}
+    # A counted request shows its limit even if it fails. See app.api_access.
+    headers |= getattr(request.state, "rate_limit_headers", {})
+    return JSONResponse(body, status_code=status_code, headers=headers)
 
 
 def _field_errors(exc: RequestValidationError) -> list[dict[str, str]]:

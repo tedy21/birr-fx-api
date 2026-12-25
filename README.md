@@ -95,11 +95,13 @@ Dockerfile       non-root production image
 
 ## Data source
 
-Rates will come from the [National Bank of Ethiopia](https://nbe.gov.et/exchange/indicatives-rates/), via [Frankfurter](https://frankfurter.dev).
+The importer fetches rates from the [National Bank of Ethiopia](https://nbe.gov.et/exchange/indicatives-rates/), via [Frankfurter](https://frankfurter.dev).
 
 > Rates: National Bank of Ethiopia (NBE), via Frankfurter (frankfurter.dev). NBE's website shows "Copyright © 2025 NBE". Birr FX API is independent and is not endorsed by NBE.
 
-Permission to republish NBE's rates has not been confirmed. The terms will be checked again before any rates are made public. This repository does not contain real rate data.
+Permission to republish NBE's rates has not been confirmed. The terms will be checked again before any rates are made public.
+
+The current code, tests and docs contain no real NBE rates: every rate in them is made up. Earlier commits quoted one real USD/ETB rate and its reverse, and both are still in the Git history.
 
 ## Author
 

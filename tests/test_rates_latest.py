@@ -10,6 +10,8 @@ from app.models import RateObservation, Source
 
 URL = "/api/v1/rates/latest"
 
+# Every rate in this file is made up. 123.4567 is not a real NBE rate.
+
 
 def bases_and_rates(response) -> list[tuple[str, str, str]]:
     return [
@@ -21,7 +23,7 @@ def bases_and_rates(response) -> list[tuple[str, str, str]]:
 def test_returns_the_newest_rate_for_each_currency(client_with_db, save_rates):
     save_rates(
         ("USD", "160.5", date(2026, 1, 5)),
-        ("USD", "161.4631", date(2026, 1, 6)),
+        ("USD", "123.4567", date(2026, 1, 6)),
         ("EUR", "180.25", date(2026, 1, 2)),  # Older, but EUR's newest.
     )
 
@@ -30,12 +32,12 @@ def test_returns_the_newest_rate_for_each_currency(client_with_db, save_rates):
     assert response.status_code == 200
     assert bases_and_rates(response) == [
         ("EUR", "180.250000", "2026-01-02"),
-        ("USD", "161.463100", "2026-01-06"),
+        ("USD", "123.456700", "2026-01-06"),
     ]
 
 
 def test_each_rate_shows_where_and_when_it_came_from(client_with_db, save_rates):
-    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+    save_rates(("USD", "123.4567", date(2026, 1, 6)))
 
     rate = client_with_db.get(URL).json()["data"][0]
 
@@ -46,14 +48,14 @@ def test_each_rate_shows_where_and_when_it_came_from(client_with_db, save_rates)
         "quote_currency": "ETB",
         "rate_type": "REFERENCE",
         "side": "MID",
-        "rate": "161.463100",  # A string, so no digits are lost.
+        "rate": "123.456700",  # A string, so no digits are lost.
         "effective_date": "2026-01-06",
         "fetched_at": "2026-01-07T08:00:00Z",
     }
 
 
 def test_includes_the_source_credit(client_with_db, save_rates):
-    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+    save_rates(("USD", "123.4567", date(2026, 1, 6)))
 
     meta = client_with_db.get(URL).json()["meta"]
 
@@ -69,17 +71,17 @@ def test_includes_the_source_credit(client_with_db, save_rates):
     ],
 )
 def test_filters_choose_the_matching_rates(client_with_db, save_rates, params):
-    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+    save_rates(("USD", "123.4567", date(2026, 1, 6)))
     if "base" in params:
         save_rates(("EUR", "180.25", date(2026, 1, 6)))
 
     response = client_with_db.get(URL, params=params)
 
-    assert bases_and_rates(response) == [("USD", "161.463100", "2026-01-06")]
+    assert bases_and_rates(response) == [("USD", "123.456700", "2026-01-06")]
 
 
 def test_no_matching_rates_returns_an_empty_list(client_with_db, save_rates):
-    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+    save_rates(("USD", "123.4567", date(2026, 1, 6)))
 
     response = client_with_db.get(URL, params={"side": "BUYING"})
 
@@ -162,7 +164,7 @@ def groups(response) -> list[tuple[str, str, str, str, str, str]]:
 
 
 def test_uses_the_standard_envelope_with_the_credit(client_with_db, save_rates):
-    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+    save_rates(("USD", "123.4567", date(2026, 1, 6)))
 
     response = client_with_db.get(URL)
 
@@ -178,7 +180,7 @@ def test_keeps_the_newest_rate_for_each_source_type_and_side(
 ):
     save_rates(
         ("USD", "160.5", date(2026, 1, 5)),
-        ("USD", "161.4631", date(2026, 1, 6)),
+        ("USD", "123.4567", date(2026, 1, 6)),
     )
     second_source("162.00", date(2026, 1, 5))
     second_source("163.00", date(2026, 1, 6))  # Newest test_bank buying rate.
@@ -188,7 +190,7 @@ def test_keeps_the_newest_rate_for_each_source_type_and_side(
 
     assert response.status_code == 200
     assert groups(response) == [
-        ("nbe", "USD", "REFERENCE", "MID", "161.463100", "2026-01-06"),
+        ("nbe", "USD", "REFERENCE", "MID", "123.456700", "2026-01-06"),
         ("test_bank", "USD", "CASH", "BUYING", "163.000000", "2026-01-06"),
         ("test_bank", "USD", "CASH", "SELLING", "165.500000", "2026-01-04"),
     ]
@@ -197,7 +199,7 @@ def test_keeps_the_newest_rate_for_each_source_type_and_side(
 def test_without_a_source_filter_every_source_is_credited(
     client_with_db, save_rates, second_source, db_connection
 ):
-    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+    save_rates(("USD", "123.4567", date(2026, 1, 6)))
     second_source("163.00", date(2026, 1, 6))
 
     meta = client_with_db.get(URL).json()["meta"]
@@ -209,7 +211,7 @@ def test_without_a_source_filter_every_source_is_credited(
 def test_a_source_filter_returns_and_credits_only_that_source(
     client_with_db, save_rates, second_source
 ):
-    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+    save_rates(("USD", "123.4567", date(2026, 1, 6)))
     second_source("163.00", date(2026, 1, 6))
 
     response = client_with_db.get(URL, params={"source": "test_bank"})
@@ -221,11 +223,11 @@ def test_a_source_filter_returns_and_credits_only_that_source(
 def test_a_new_rate_replaces_the_old_one_as_latest(client_with_db, save_rates):
     save_rates(("USD", "160.5", date(2026, 1, 5)))
     first = client_with_db.get(URL)
-    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+    save_rates(("USD", "123.4567", date(2026, 1, 6)))
     second = client_with_db.get(URL)
 
     assert bases_and_rates(first) == [("USD", "160.500000", "2026-01-05")]
-    assert bases_and_rates(second) == [("USD", "161.463100", "2026-01-06")]
+    assert bases_and_rates(second) == [("USD", "123.456700", "2026-01-06")]
 
 
 def test_an_empty_database_returns_an_empty_list(client_with_db, save_rates):
@@ -237,7 +239,7 @@ def test_an_empty_database_returns_an_empty_list(client_with_db, save_rates):
 
 @pytest.mark.parametrize("key", [None, "birr_not-a-real-key"], ids=["missing", "wrong"])
 def test_requires_a_valid_api_key(client_with_db, save_rates, rate_limit_calls, key):
-    save_rates(("USD", "161.4631", date(2026, 1, 6)))
+    save_rates(("USD", "123.4567", date(2026, 1, 6)))
     headers = {} if key is None else {"X-API-Key": key}
 
     # A new client, so the default valid key is not sent.
@@ -247,7 +249,7 @@ def test_requires_a_valid_api_key(client_with_db, save_rates, rate_limit_calls, 
     error = response.json()["error"]
     assert error["code"] == "INVALID_API_KEY"
     assert error["request_id"] == response.headers["X-Request-ID"]
-    assert "161.463100" not in response.text
+    assert "123.456700" not in response.text
     assert rate_limit_calls == []
 
 

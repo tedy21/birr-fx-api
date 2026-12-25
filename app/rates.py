@@ -50,7 +50,7 @@ class RateOut(BaseModel):
     quote_currency: str
     rate_type: str
     side: str
-    rate: Decimal  # Sent as a string, such as "161.463100", never as a float.
+    rate: Decimal  # Sent as a string, such as "123.456700", never as a float.
     effective_date: date  # The date the feed gave for this rate.
     fetched_at: datetime  # When the importer first fetched it.
 

@@ -36,7 +36,7 @@ Credit shows where the rates came from. **It does not give permission to republi
 ### Getting rates from Frankfurter
 
 - For each foreign currency, request `/v2/providers/nbe/rates?base=USD&quotes=ETB&from=...&to=...`, changing `USD` each time. The feed listed 19 foreign currencies on 2026-12-01.
-- **Do not request `base=ETB` and reverse the result.** Those rates are rounded. On 2026-12-01, USD/ETB was `161.4631`, but reversing `0.0061934` gives about `161.4622`.
+- **Do not request `base=ETB` and reverse the result.** Those rates are rounded, so digits are lost. For example, with a made-up USD/ETB rate of `123.4567`, the reversed rate rounded to 5 digits is `0.0081000`, and reversing that gives about `123.4568`.
 - Frankfurter says it keeps the provider's published digits when the requested pair matches the pair it stores. Its docs do not say how NBE's pairs are stored, so compare some values with NBE's own page in step 2.1.
 - Parse JSON numbers straight to `Decimal`. If a rate has more than 6 decimal places, fail instead of rounding it.
 - `effective_date` is the feed's `date`, which Frankfurter calls a publication date. NBE says its rate uses the previous day's transactions.
@@ -83,7 +83,7 @@ All paths below start with `/api/v1`.
 
 **API keys:** a key is **active** if it is not revoked and has not expired. This meaning is the same for the key list, the 3-key limit and access to the data routes.
 
-`POST /auth/api-keys` takes a `name` (1 to 100 characters) and an optional `expires_at`:
+`POST /auth/api-keys` takes a `name` (1 to 100 characters) and an optional `expires_at`. Any other field returns 422, so a misspelled `expires_at` cannot create a key that never expires:
 
 ```json
 {"name": "laptop", "expires_at": "2027-01-31T00:00:00Z"}
@@ -236,8 +236,8 @@ Set limits through environment variables. These are the starting values:
 | Registration | IP address | 5 per hour |
 
 - Use one atomic Redis operation to count the request and set the expiry. The time window starts with the first request. This is simple, but allows a short burst when one window ends and the next begins.
-- Check that an API key is valid before counting its request.
-- Add `X-RateLimit-Limit` and `X-RateLimit-Remaining` to limited responses. Add `Retry-After` to 429 responses.
+- Check that an API key is valid before counting its request. Missing, unknown, revoked and expired keys are never counted.
+- Add `X-RateLimit-Limit` and `X-RateLimit-Remaining` to every response to a counted request, including errors such as 404 and 422. Add `Retry-After` to 429 responses: the whole seconds until the window ends, rounded up, so waiting that long is always enough.
 - If Redis is unavailable, limited routes return 503.
 - Trust forwarded IP addresses only when they come from the host's proxy.
 

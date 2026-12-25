@@ -11,6 +11,7 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     BeforeValidator,
+    ConfigDict,
     EmailStr,
     Field,
     SecretStr,
@@ -120,6 +121,10 @@ class LoginIn(BaseModel):
 
 
 class ApiKeyIn(BaseModel):
+    # Refuse unknown fields: ignoring a misspelled expires_at would create a key
+    # that never expires.
+    model_config = ConfigDict(extra="forbid")
+
     name: ApiKeyName
     expires_at: ExpiresAt | None = None  # None means the key never expires.
 

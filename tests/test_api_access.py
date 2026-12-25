@@ -1,14 +1,9 @@
-"""The X-API-Key check on data routes, and its Redis request limit."""
-
-import threading
+"""The X-API-Key check on data routes. See test_rate_limit.py for the limit."""
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
 
-from app.api_access import increment_minute_counter as real_counter
 from app.auth import create_access_token, revoke_api_key
-from app.config import get_settings
 from app.main import app
 
 DATA_URL = "/api/v1/currencies"
@@ -95,78 +90,3 @@ def test_a_user_lists_only_their_own_keys(client_with_db, make_api_key, test_set
     assert response.status_code == 200
     assert [key["id"] for key in response.json()["data"]] == [my_key_id]
     assert "key_hash" not in response.text
-
-
-def test_redis_outage_returns_503(client_with_db, test_settings, monkeypatch):
-    monkeypatch.setattr("app.api_access.increment_minute_counter", real_counter)
-    # Port 1 on this machine refuses connections, like a Redis that is down.
-    down = test_settings.model_copy(
-        update={"redis_url": SecretStr("redis://127.0.0.1:1/0")}
-    )
-    app.dependency_overrides[get_settings] = lambda: down
-
-    response = client_with_db.get(DATA_URL)
-
-    assert response.status_code == 503
-    assert response.json()["error"]["code"] == "RATE_LIMITER_UNAVAILABLE"
-    assert "127.0.0.1" not in response.text
-
-
-@pytest.fixture
-def real_redis_client(client_with_db, redis_url, test_settings, monkeypatch):
-    """The usual client, but with the real counter and the test Redis."""
-    monkeypatch.setattr("app.api_access.increment_minute_counter", real_counter)
-    settings = test_settings.model_copy(update={"redis_url": SecretStr(redis_url)})
-    app.dependency_overrides[get_settings] = lambda: settings
-    return client_with_db
-
-
-def test_the_61st_request_in_a_minute_returns_429(real_redis_client):
-    for number in range(1, 61):
-        response = real_redis_client.get(DATA_URL)
-        assert response.status_code == 200, number
-        assert response.headers["X-RateLimit-Limit"] == "60"
-        assert response.headers["X-RateLimit-Remaining"] == str(60 - number)
-
-    response = real_redis_client.get(DATA_URL)
-
-    assert response.status_code == 429
-    assert 1 <= int(response.headers["Retry-After"]) <= 60
-    assert response.headers["X-RateLimit-Limit"] == "60"
-    assert response.headers["X-RateLimit-Remaining"] == "0"
-    # Still the standard error format, with the same request ID in both places.
-    error = response.json()["error"]
-    assert set(error) == {"code", "message", "details", "request_id"}
-    assert error["code"] == "RATE_LIMIT_EXCEEDED"
-    assert error["request_id"] == response.headers["X-Request-ID"]
-
-
-def test_each_key_has_its_own_limit(real_redis_client, make_api_key):
-    for _ in range(61):
-        real_redis_client.get(DATA_URL)
-    _, _, other_key = make_api_key()
-
-    response = real_redis_client.get(DATA_URL, headers={"X-API-Key": other_key})
-
-    assert response.status_code == 200
-    assert response.headers["X-RateLimit-Remaining"] == "59"
-
-
-def test_concurrent_counts_are_atomic(redis_url):
-    counts: list[int] = []
-    lock = threading.Lock()
-
-    def count_once() -> None:
-        count, reset_after = real_counter(redis_url, "birr:rate:atomic-test")
-        assert 1 <= reset_after <= 60
-        with lock:
-            counts.append(count)
-
-    threads = [threading.Thread(target=count_once) for _ in range(100)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-
-    # Every request got its own number: none were lost or counted twice.
-    assert sorted(counts) == list(range(1, 101))

@@ -104,7 +104,7 @@ def test_the_key_is_never_logged(client_with_db, owner_headers, caplog):
     assert response.json()["data"]["key"] not in caplog.text
 
 
-def test_the_owner_comes_from_the_token_not_the_body(
+def test_a_key_cannot_be_created_for_someone_else(
     client_with_db, db_connection, make_api_key, owner_id, owner_headers
 ):
     victim_id, _, _ = make_api_key()
@@ -113,9 +113,52 @@ def test_the_owner_comes_from_the_token_not_the_body(
         URL, json={"name": "laptop", "user_id": victim_id}, headers=owner_headers
     )
 
-    assert response.status_code == 201
-    assert count_keys(db_connection, owner_id) == 1
+    assert response.status_code == 422
+    assert count_keys(db_connection, owner_id) == 0
     assert count_keys(db_connection, victim_id) == 1  # Only the one they had.
+
+
+@pytest.mark.parametrize(
+    "field", ["expiresAt", "expires", "EXPIRES_AT", "expires_at ", "key", "revoked_at"]
+)
+def test_an_unknown_field_returns_422_and_creates_nothing(
+    client_with_db, db_connection, owner_id, owner_headers, field
+):
+    # Ignoring a misspelled expires_at would create a key that never expires.
+    value = "2099-01-31T00:00:00Z"
+
+    response = client_with_db.post(
+        URL, json={"name": "laptop", field: value}, headers=owner_headers
+    )
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["code"] == "VALIDATION_ERROR"
+    assert [problem["field"] for problem in error["details"]["fields"]] == [
+        f"body.{field}"
+    ]
+    assert value not in response.text
+    assert count_keys(db_connection, owner_id) == 0
+
+
+@pytest.mark.parametrize(
+    ("optional", "expires_at"),
+    [
+        ({}, None),
+        ({"expires_at": None}, None),
+        ({"expires_at": "2099-01-31T00:00:00Z"}, "2099-01-31T00:00:00Z"),
+    ],
+    ids=["left-out", "null", "set"],
+)
+def test_the_known_optional_field_is_still_accepted(
+    client_with_db, owner_headers, optional, expires_at
+):
+    response = client_with_db.post(
+        URL, json={"name": "laptop", **optional}, headers=owner_headers
+    )
+
+    assert response.status_code == 201
+    assert response.json()["data"]["expires_at"] == expires_at
 
 
 def test_an_api_key_cannot_create_more_keys(client_with_db):

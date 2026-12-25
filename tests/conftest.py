@@ -2,9 +2,11 @@ import os
 import socket
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -191,7 +193,24 @@ def redis_url() -> Iterator[str]:
     _flush_test_redis(url)
 
 
+@pytest.fixture
+def redis_command(redis_url):
+    """Send a command to the test Redis, to set up or check a counter."""
+    from app.redis_rate_limit import _command
+
+    with _open_test_redis(redis_url) as stream:
+        yield lambda *parts: _command(stream, *parts)
+
+
 def _flush_test_redis(url: str) -> None:
+    from app.redis_rate_limit import _command
+
+    with _open_test_redis(url) as stream:
+        _command(stream, "FLUSHDB")
+
+
+@contextmanager
+def _open_test_redis(url: str) -> Iterator[BinaryIO]:
     from app.redis_rate_limit import _command
 
     parsed = urlsplit(url)
@@ -209,4 +228,4 @@ def _flush_test_redis(url: str) -> None:
             username = unquote(parsed.username) if parsed.username else "default"
             _command(stream, "AUTH", username, unquote(parsed.password))
         _command(stream, "SELECT", str(database))
-        _command(stream, "FLUSHDB")
+        yield stream

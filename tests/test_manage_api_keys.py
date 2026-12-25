@@ -7,11 +7,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, create_engine, delete, func, insert, select, update
+from sqlalchemy import Connection, delete, func, insert, select, update
 
 from app.auth import create_access_token, create_api_key, hash_token, revoke_api_key
 from app.config import get_settings
-from app.db import get_connection, get_transaction
+from app.db import build_engine, get_connection, get_transaction
 from app.errors import ApiError
 from app.main import app
 from app.models import ApiKey, User
@@ -261,7 +261,7 @@ def test_a_valid_access_token_is_required(
 @pytest.fixture
 def committed_key(test_settings, rate_limit_calls):
     """A saved key and a client whose requests commit. Deleted afterwards."""
-    engine = create_engine(_test_database_url())
+    engine = build_engine(_test_database_url())
 
     def real_transaction() -> Iterator[Connection]:
         with engine.begin() as connection:

@@ -10,14 +10,23 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 
-@lru_cache
-def get_engine() -> Engine:
-    """Create the app's one engine. It opens connections only when they are needed."""
+def build_engine(database_url: str) -> Engine:
+    """Create an engine with the settings that this app's queries rely on."""
     return create_engine(
-        get_settings().database_url.get_secret_value(),
+        database_url,
+        # The API key limit and refresh token rotation wait for a lock, then read
+        # what the last transaction saved. Only this level lets them see it, so
+        # never leave it to the server's or the URL's default.
+        isolation_level="READ COMMITTED",
         pool_pre_ping=True,  # Replace a pooled connection the database has closed.
         connect_args={"connect_timeout": 3},  # Seconds. Fail fast if it's down.
     )
+
+
+@lru_cache
+def get_engine() -> Engine:
+    """Create the app's one engine. It opens connections only when they are needed."""
+    return build_engine(get_settings().database_url.get_secret_value())
 
 
 def database_is_available(engine: Engine) -> bool:

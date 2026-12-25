@@ -11,11 +11,20 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import status
 from pydantic import AfterValidator, BaseModel
-from sqlalchemy import Connection, func, insert, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Connection,
+    and_,
+    func,
+    insert,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.config import Settings
-from app.errors import ApiError
+from app.errors import ApiError, invalid_field
 from app.models import ApiKey, RefreshToken, User
 
 # Argon2id with argon2-cffi's recommended defaults (64 MiB, 3 passes, 4 lanes).
@@ -24,6 +33,8 @@ _password_hasher = PasswordHasher()
 _DUMMY_PASSWORD_HASH = _password_hasher.hash("dummy-password-for-timing-equalization")
 
 JWT_ALGORITHM = "HS256"
+
+MAX_ACTIVE_API_KEYS = 3
 
 
 class UserOut(BaseModel):
@@ -107,12 +118,7 @@ def verify_access_token(token: str, settings: Settings) -> int:
 
     Returns the authenticated user's ID, or raises 401 without leaking details.
     """
-    unauthorized = ApiError(
-        status.HTTP_401_UNAUTHORIZED,
-        "INVALID_TOKEN",
-        "Missing or invalid access token.",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
+    unauthorized = _invalid_access_token()
     try:
         payload = jwt.decode(
             token,
@@ -296,6 +302,15 @@ def _lock_token_family(connection: Connection, token_hash: str) -> uuid.UUID | N
     return family_id
 
 
+def _invalid_access_token() -> ApiError:
+    return ApiError(
+        status.HTTP_401_UNAUTHORIZED,
+        "INVALID_TOKEN",
+        "Missing or invalid access token.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 def _invalid_refresh_token() -> ApiError:
     return ApiError(
         status.HTTP_401_UNAUTHORIZED,
@@ -304,8 +319,65 @@ def _invalid_refresh_token() -> ApiError:
     )
 
 
-def create_api_key(connection: Connection, user_id: int, name: str) -> CreatedApiKeyOut:
-    """Create a high-entropy key; return plaintext once and persist only its hash."""
+def _is_active_api_key() -> ColumnElement[bool]:
+    """The one meaning of "active": not revoked, and not yet expired."""
+    return and_(
+        ApiKey.revoked_at.is_(None),
+        # PostgreSQL's clock decides, so every API server agrees.
+        or_(ApiKey.expires_at.is_(None), ApiKey.expires_at > func.now()),
+    )
+
+
+def _check_api_key_limit(connection: Connection, user_id: int) -> None:
+    """Refuse with 409 if the user already has the most active keys allowed.
+
+    Locks the user's row until the transaction ends, so requests to create keys
+    for one user take turns. The caller must insert in this same transaction.
+    """
+    # This UPDATE changes nothing, but it locks the row. SELECT ... FOR UPDATE
+    # would be unsafe under REPEATABLE READ: the count below could miss a key saved
+    # during the wait. After an UPDATE, PostgreSQL refuses that transaction instead.
+    # It does not block this user's logins, because the row's ID stays the same.
+    owner = connection.scalar(
+        update(User)
+        .where(User.id == user_id)
+        .values(password_hash=User.password_hash)
+        .returning(User.id)
+    )
+    if owner is None:  # The token is valid, but its account no longer exists.
+        raise _invalid_access_token()
+
+    # Keep this a separate query. Under READ COMMITTED, which app.db sets, it
+    # starts after the wait above and so sees a key that the last request saved.
+    active = connection.scalar(
+        select(func.count())
+        .select_from(ApiKey)
+        .where(ApiKey.user_id == user_id, _is_active_api_key())
+    )
+    if active >= MAX_ACTIVE_API_KEYS:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "API_KEY_LIMIT_REACHED",
+            f"An account can have at most {MAX_ACTIVE_API_KEYS} active API keys."
+            " Revoke one to create another.",
+        )
+
+
+def create_api_key(
+    connection: Connection,
+    user_id: int,
+    name: str,
+    expires_at: datetime | None = None,
+) -> CreatedApiKeyOut:
+    """Create a high-entropy key; return plaintext once and persist only its hash.
+
+    `expires_at` must include a time zone. None means the key never expires.
+    """
+    # Compare with PostgreSQL's clock, because that clock also decides later
+    # whether the key has expired.
+    if expires_at is not None and expires_at <= connection.scalar(select(func.now())):
+        raise invalid_field("body.expires_at", "Must be in the future")
+    _check_api_key_limit(connection, user_id)
     raw_key = f"birr_{secrets.token_urlsafe(32)}"
     key_prefix = raw_key[:12]
     row = connection.execute(
@@ -315,6 +387,7 @@ def create_api_key(connection: Connection, user_id: int, name: str) -> CreatedAp
             name=name,
             key_hash=hash_token(raw_key),
             key_prefix=key_prefix,
+            expires_at=expires_at,
         )
         .returning(
             ApiKey.id,
@@ -339,12 +412,7 @@ def list_api_keys(connection: Connection, user_id: int) -> list[ApiKeyOut]:
             ApiKey.expires_at,
             ApiKey.revoked_at,
         )
-        .where(
-            ApiKey.user_id == user_id,
-            ApiKey.revoked_at.is_(None),
-            # PostgreSQL's clock decides, so every API server agrees.
-            or_(ApiKey.expires_at.is_(None), ApiKey.expires_at > func.now()),
-        )
+        .where(ApiKey.user_id == user_id, _is_active_api_key())
         .order_by(ApiKey.id)
     )
     return [ApiKeyOut(**row._mapping) for row in rows]
@@ -375,9 +443,9 @@ def revoke_api_key(connection: Connection, user_id: int, key_id: int) -> None:
 
 
 def find_active_api_key(connection: Connection, raw_key: str) -> int | None:
-    """Return the key's stable ID if its secret matches an active credential."""
+    """Return the key's ID if it exists and is neither revoked nor expired."""
     return connection.scalar(
         select(ApiKey.id).where(
-            ApiKey.key_hash == hash_token(raw_key), ApiKey.revoked_at.is_(None)
+            ApiKey.key_hash == hash_token(raw_key), _is_active_api_key()
         )
     )

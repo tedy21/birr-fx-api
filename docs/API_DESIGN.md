@@ -89,11 +89,14 @@ All paths below start with `/api/v1`.
 {"name": "laptop", "expires_at": "2027-01-31T00:00:00Z"}
 ```
 
-- `expires_at` is date and time text that must include a time zone. Text without one, or a number, returns 422. Responses show it in UTC.
+- `expires_at` is text in the form `YYYY-MM-DDTHH:MM:SS`, with optional fractions of a second, then `Z` or an offset such as `+03:00`. Anything else, including text without a time zone or a number, returns 422. Responses show it in UTC.
 - If it is missing or `null`, the key never expires.
 - It must be later than the current time. Otherwise, return 422 and create no key.
 - The key works while the current time is before `expires_at`, and is refused from that exact moment. Use PostgreSQL's clock for every check, so all API servers agree.
 - It cannot be changed later. To change it, create a new key and revoke the old one.
+- Missing, unknown, revoked and expired keys all get the same 401 with the code `INVALID_API_KEY`, so the response does not say which it was.
+
+An account can have 3 active keys. Creating another returns 409 with the code `API_KEY_LIMIT_REACHED`, and saves nothing. Requests to create keys for the same account take turns, so sending them together cannot pass the limit. Other accounts are not affected.
 
 `GET /auth/api-keys` returns `id`, `name`, `key_prefix`, `created_at`, `expires_at` and `revoked_at` for each active key, sorted by `id`. It never returns the key or its hash. `revoked_at` is always `null` here, because revoked and expired keys are not listed.
 

@@ -12,7 +12,7 @@ The full design is in [API_DESIGN.md](API_DESIGN.md). **Read only the part you n
 
 The weeks are a guide, not a deadline.
 
-**Current step: 5.3**
+**Current step: 5.5**
 
 ## Week 0: Plan and repository
 
@@ -104,7 +104,7 @@ Design: [sections 8 to 10](API_DESIGN.md#8-security).
 - [x] 5.2 Create keys from at least 32 random bytes. Show each key once and store only its SHA-256 hash and a short prefix
 - [ ] 5.3 List and revoke keys, so users can manage only their own
 - [ ] 5.4 Allow at most 3 active keys per account, even when requests arrive together
-- [ ] 5.5 Require `X-API-Key` on the currency, source, rate and conversion routes. Refuse revoked and expired keys
+- [ ] 5.5 Require `X-API-Key` on the currency, source, rate and conversion routes. Refuse revoked and expired keys. Let users set `expires_at` when they create a key
 - [ ] 5.6 Use Redis to limit each key to 60 requests per minute atomically. Add `X-RateLimit-Limit` and `X-RateLimit-Remaining`. Return 429 with `Retry-After` when the limit is exceeded
 - [ ] 5.7 Limit login and registration attempts by IP address. Check how the real client IP arrives through the host's proxy
 - [ ] 5.8 Return 503 from limited routes when Redis is unavailable, and add a Redis check to `/health`
@@ -134,6 +134,12 @@ Design: [sections 8 to 10](API_DESIGN.md#8-security).
 **Explain:** What happens between pushing to `main` and the new version going live? What would you check first if rates stopped updating?
 
 **Done when:** a new user gets a correct rate, with its date and source, within 10 minutes.
+
+## Known defects
+
+Fix each one in its own commit, separate from the weekly steps.
+
+- [ ] `GET /rates/historical` returns 500 instead of 422 when `offset` is too large for PostgreSQL's `BIGINT`, such as `9223372036854775808` (2^63). Found on 2026-12-25. Cause: `HistoryFilters.offset` in `app/rates.py` has no maximum. Fix: add one, and test the largest allowed value and one above it
 
 ## Later
 

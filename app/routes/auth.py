@@ -1,5 +1,7 @@
 """HTTP routes for accounts and authentication. The logic lives in app.auth."""
 
+import re
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Request, status
@@ -83,6 +85,30 @@ ApiKeyName = Annotated[
 ]
 
 
+_DATE_TIME_WITH_ZONE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?"
+    r"(Z|[+-][0-9]{2}:[0-9]{2})"
+)
+
+
+def _parse_expiry(value: object) -> datetime:
+    """Read a date and time with a time zone, and change it to UTC.
+
+    Pydantic alone would also accept numbers, as Unix time.
+    """
+    if isinstance(value, str) and _DATE_TIME_WITH_ZONE.fullmatch(value):
+        try:
+            return datetime.fromisoformat(value).astimezone(UTC)
+        except (ValueError, OverflowError):
+            pass  # Such as 30 February. Python's message would repeat the value.
+    raise ValueError(
+        "Must be a date and time with a time zone, such as 2030-01-31T00:00:00Z"
+    )
+
+
+ExpiresAt = Annotated[datetime, BeforeValidator(_parse_expiry)]
+
+
 class RegisterIn(BaseModel):
     email: NormalizedEmail
     password: SecretStr = Field(min_length=12, max_length=128)
@@ -95,6 +121,7 @@ class LoginIn(BaseModel):
 
 class ApiKeyIn(BaseModel):
     name: ApiKeyName
+    expires_at: ExpiresAt | None = None  # None means the key never expires.
 
 
 class RefreshIn(BaseModel):
@@ -176,14 +203,27 @@ def logout(payload: RefreshIn, connection: DbTransaction) -> None:
     auth.revoke_refresh_family(connection, payload.refresh_token.get_secret_value())
 
 
-@router.post("/api-keys", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/api-keys",
+    status_code=status.HTTP_201_CREATED,
+    responses={409: {"description": "The account already has 3 active keys"}},
+)
 def create_api_key(
     payload: ApiKeyIn,
     connection: DbTransaction,
     user_id: CurrentUserId,
 ) -> Envelope[auth.CreatedApiKeyOut]:
-    """Create an API key. Its secret is returned only in this response."""
-    return envelope(auth.create_api_key(connection, user_id, payload.name))
+    """Create an API key. Its secret is returned only in this response.
+
+    `expires_at` is optional and cannot be changed later. It needs a time zone,
+    such as `2030-01-31T00:00:00Z`. The key is refused from that moment. Without
+    it, the key works until you revoke it.
+
+    An account can have 3 active keys. Revoked and expired keys do not count.
+    """
+    return envelope(
+        auth.create_api_key(connection, user_id, payload.name, payload.expires_at)
+    )
 
 
 @router.get("/api-keys")

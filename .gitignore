@@ -1,5 +1,8 @@
 # Personal planning notes
-/docs/
+/docs/*
+!/docs/API_DESIGN.md
+!/docs/CHECKLIST.md
+!/docs/DATA_SOURCE.md
 
 # Secrets and local settings
 .env

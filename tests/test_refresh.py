@@ -5,11 +5,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, create_engine, delete, select, update
+from sqlalchemy import Connection, delete, select, update
 
 from app.auth import hash_token, refresh_user, revoke_refresh_family
 from app.config import get_settings
-from app.db import get_transaction
+from app.db import build_engine, get_transaction
 from app.main import app
 from app.models import RefreshToken, User
 from tests.conftest import _test_database_url
@@ -28,7 +28,7 @@ def committing_client(test_settings):
     Reuse revocation must survive the commit, so the rollback-only fixture
     would not prove anything here. The test user is deleted afterwards.
     """
-    engine = create_engine(_test_database_url())
+    engine = build_engine(_test_database_url())
     email = f"refresh-{uuid.uuid4().hex}@example.com"
 
     def real_transaction() -> Iterator[Connection]:

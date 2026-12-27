@@ -67,6 +67,25 @@ def test_login_and_registration_limits_have_safe_defaults(monkeypatch):
         load_settings()
 
 
+def test_database_time_limits_have_safe_defaults():
+    settings = load_settings()
+
+    assert settings.database_pool_timeout_seconds == 5
+    assert settings.database_statement_timeout_seconds == 5
+
+
+@pytest.mark.parametrize(
+    "name", ["DATABASE_POOL_TIMEOUT_SECONDS", "DATABASE_STATEMENT_TIMEOUT_SECONDS"]
+)
+# 0.0001 would be rounded to 0 milliseconds, which means "no limit".
+@pytest.mark.parametrize("value", ["0", "0.0001", "-1", "31", "inf", "nan", "", "no"])
+def test_waiting_for_the_database_can_never_be_unlimited(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError):
+        load_settings()
+
+
 def test_redis_time_limits_have_safe_defaults():
     settings = load_settings()
 

@@ -121,8 +121,10 @@ async def _handle_http_error(request: Request, exc: Exception) -> JSONResponse:
 async def _handle_database_unavailable(
     request: Request, exc: Exception
 ) -> JSONResponse:
-    # Log only the error type: the message can include the database address.
-    logger.warning("Database unavailable: %s", type(exc).__name__)
+    # Log only the error type: the message can include the SQL and the database's
+    # address. The driver's own type says more, such as QueryCanceled for a timeout.
+    cause = getattr(exc, "orig", None) or exc
+    logger.warning("Database unavailable: %s", type(cause).__name__)
     return error_response(
         request,
         status.HTTP_503_SERVICE_UNAVAILABLE,

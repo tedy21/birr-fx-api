@@ -274,9 +274,7 @@ def test_cancelled_requests_return_their_connections(start_app, redis_proxy, key
 
 
 def test_waiting_too_long_for_a_connection_returns_503(start_busy_app, keys):
-    with start_busy_app() as client:
-        pool = get_engine().pool
-        pool._timeout = 0.2  # Instead of 30 seconds.
+    with start_busy_app(DATABASE_POOL_TIMEOUT_SECONDS="0.2") as client:
         held = [get_engine().connect() for _ in range(15)]
         try:
             response = ROUTES["currencies"][0](client, keys[0])

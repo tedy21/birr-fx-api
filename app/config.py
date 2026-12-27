@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     )
 
     database_url: SecretStr = Field(min_length=1)
+    # How long to wait for a free connection, and how long one SQL statement may run,
+    # in seconds. Neither can be 0, which PostgreSQL reads as "no limit".
+    database_pool_timeout_seconds: float = Field(default=5.0, ge=0.1, le=30)
+    database_statement_timeout_seconds: float = Field(default=5.0, ge=0.1, le=30)
     redis_url: SecretStr = Field(min_length=1)
     # How long to wait for Redis, in seconds. The upper limits are there so that a
     # typing mistake cannot make requests wait for minutes.

@@ -286,6 +286,8 @@ def start_app(redis_proxy, monkeypatch) -> Iterator[StartApp]:
 
     for name, value in {
         "DATABASE_URL": _test_database_url(),
+        "DATABASE_POOL_TIMEOUT_SECONDS": "5",
+        "DATABASE_STATEMENT_TIMEOUT_SECONDS": "5",
         "REDIS_URL": redis_proxy.url,
         "JWT_SECRET": "test-only-secret-that-is-long-enough",
         "RATES_SOURCE_URL": "https://feed.example/rates",

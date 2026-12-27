@@ -108,7 +108,7 @@ In week 1, `/health` checks only that the API is running. Add PostgreSQL in week
 The two health routes answer different questions:
 
 - **`/health/live` (liveness): is the API itself running?** It uses no database, Redis or worker thread, so it answers quickly even while they are down or busy. Use it to decide whether to restart the API.
-- **`/health` (dependency health): can the API do its work?** It checks PostgreSQL and Redis. Do not restart the API because of it, since a restart repairs neither. It can be slow when they are: up to 2.5 seconds for Redis, and longer if it has to wait for a database connection.
+- **`/health` (dependency health): can the API do its work?** It checks PostgreSQL and Redis. Do not restart the API because of it, since a restart repairs neither. It can be slow when they are: up to 2.5 seconds for Redis, and longer if it has to wait for a database connection or a worker thread.
 
 ### Rates
 
@@ -138,7 +138,26 @@ SQLAlchemy lends at most 15 connections, and FastAPI runs sync code in 40 worker
 - **Rule:** open, use and return a connection inside one function, with `with connect() as connection:` for reading or `with begin() as connection:` for writing. `begin` commits at the end of the block, or rolls back after an error. Build a success response for a write only after the block.
 - **Why:** FastAPI runs each sync dependency and each route as a separate job in a worker thread. Until 2026-12-27, a dependency opened the connection, so a request held it while waiting for its next thread. With about 60 requests at once, all 40 threads waited for a connection, and all 15 connections belonged to requests that waited for a thread. Nothing moved for 30 seconds, and then many requests failed with 500.
 - **Now:** a request that holds a connection already has its thread, so it can always finish and return the connection. Dependencies lend only a way to open one. Extra requests wait their turn.
-- **Limits that remain:** a request waits at most 30 seconds for a free connection, which is SQLAlchemy's default, and then gets a 503. There is no time limit for a single query, so a query that hangs keeps its connection. If PostgreSQL is slow enough, requests can therefore still be slow or fail.
+
+These waits for PostgreSQL have a limit:
+
+| Wait | Limit | Setting |
+|---|---|---|
+| For a free connection from the pool | 5 seconds | `DATABASE_POOL_TIMEOUT_SECONDS`, from 0.1 to 30 |
+| For one SQL statement, including any wait for a lock | 5 seconds | `DATABASE_STATEMENT_TIMEOUT_SECONDS`, from 0.1 to 30 |
+| To open a new connection | 3 seconds | Fixed |
+| For a lost network | About 10 seconds | Fixed |
+
+- **Why 5 seconds:** with about 10 years of made-up rates, the slowest statement took 0.22 seconds, and rate requests should finish within 0.5 seconds. A statement that needs 5 seconds is stuck. For the pool, 2 seconds was tested too, but with a slow database it refused 23 of 100 requests that 5 seconds let succeed. The limits also apply to the daily import, but not to migrations, which may need longer.
+- **What the caller gets:** a 503 with the code `SERVICE_UNAVAILABLE`, with no database details. The log shows only the type of error, such as `QueryCanceled` for a statement that took too long, or `TimeoutError` when no connection was free.
+- **Rollback:** PostgreSQL stops the statement, the whole transaction is rolled back, and the connection goes back to the pool, ready for the next request. The API never repeats the request by itself.
+- **If the caller disconnects:** a statement that is already running is not stopped at once. It ends when it finishes or reaches its limit, and then its connection goes back.
+- **Limits that remain:**
+  - The limit is for each statement. A request that runs several, or also waits for a thread, can take longer in total. When 100 requests at once needed a locked table, the last 503 came after about 20 seconds.
+  - While every connection is stuck, other routes and `/health` also wait or get a 503.
+  - If PostgreSQL itself freezes while the network still works, nothing stops the wait.
+  - If the API disappears in the middle of a transaction, PostgreSQL can keep that session and its locks until it notices.
+  - A connection pooler such as PgBouncer may refuse the statement limit or not apply it. Check this before deploying, or connect to PostgreSQL directly.
 
 ## 5. Conversion
 

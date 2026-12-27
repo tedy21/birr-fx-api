@@ -16,6 +16,9 @@ from app.models import Currency, RateObservation, Source
 ETB = "ETB"
 # /convert always uses NBE's reference rate.
 CONVERSION_SOURCE = "nbe"
+# PostgreSQL reads OFFSET as a BIGINT and fails on anything larger. Python integers
+# have no limit of their own, so the filter below must set it.
+MAX_OFFSET = 2**63 - 1
 
 RateType = Literal["REFERENCE", "CASH", "TRANSACTIONAL"]
 Side = Literal["MID", "BUYING", "SELLING"]
@@ -40,7 +43,7 @@ class HistoryFilters(LatestFilters):
     start_date: date | None = None  # Included.
     end_date: date | None = None  # Included.
     limit: int = Field(default=50, ge=1, le=200)
-    offset: int = Field(default=0, ge=0)
+    offset: int = Field(default=0, ge=0, le=MAX_OFFSET)
 
 
 class RateOut(BaseModel):

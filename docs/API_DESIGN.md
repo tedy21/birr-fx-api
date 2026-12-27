@@ -121,7 +121,7 @@ These all need an API key from week 5. Keep them local until then.
 
 **Latest:** results can have different dates, so every rate shows its own `effective_date`.
 
-**History:** both dates are included. If `start_date` is after `end_date`, return 422. Sort by newest `effective_date`, then highest `id`, so the order is always clear. `limit` is 50 by default and 200 at most. `offset` starts at 0.
+**History:** both dates are included. If `start_date` is after `end_date`, return 422. Sort by newest `effective_date`, then highest `id`, so the order is always clear. `limit` is 50 by default and 200 at most. `offset` starts at 0 and can be at most 9223372036854775807, the largest `BIGINT` in PostgreSQL. A value outside these limits returns 422 and is never changed to fit.
 
 **Source status:** returns `last_attempt_at`, `last_success_at`, `last_status`, `latest_effective_date` and `is_stale`. A source is stale if it has no rates, or its newest rate is more than 4 days before today's date in Addis Ababa. This allows for weekends and some holidays. Set the limit through an environment variable. `last_success_at` includes imports with conflicts. Work out `is_stale` for each request. Do not cache it.
 

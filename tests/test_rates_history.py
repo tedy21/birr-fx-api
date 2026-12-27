@@ -8,6 +8,7 @@ from app.main import app
 
 URL = "/api/v1/rates/historical"
 DAY_1 = date(2026, 1, 1)
+LARGEST_OFFSET = 2**63 - 1  # PostgreSQL's OFFSET is a BIGINT.
 
 
 def days(count: int, base: str = "USD") -> list[tuple[str, str, date]]:
@@ -161,7 +162,77 @@ def test_a_full_last_page_says_there_is_no_more(client_with_db, save_rates):
     assert response.json()["meta"]["pagination"]["has_more"] is False
 
 
+@pytest.mark.parametrize(
+    ("limit", "offset"),
+    [
+        (1, 0),
+        (2, 0),
+        (2, 3),  # Not a multiple of the limit.
+        (3, 4),  # Reaches past the end.
+        (200, 0),
+        (200, 1),
+        (2, 5),  # Exactly at the end.
+        (1, LARGEST_OFFSET),
+        (200, LARGEST_OFFSET),  # Together, more than a BIGINT can hold.
+    ],
+)
+def test_valid_limits_and_offsets_return_exactly_that_part(
+    client_with_db, save_rates, query_plan, limit, offset
+):
+    newest_first = save_rates(*days(5))[::-1]
+
+    response = client_with_db.get(
+        URL, params={"base": "USD", "limit": limit, "offset": offset}
+    )
+
+    assert response.status_code == 200
+    ids = [rate["observation_id"] for rate in response.json()["data"]]
+    assert ids == newest_first[offset : offset + limit]
+    assert response.json()["meta"]["pagination"] == {
+        "total": 5,
+        "limit": limit,
+        "offset": offset,  # As sent, never lowered to a maximum.
+        "has_more": offset + limit < 5,
+    }
+
+
 # Bad input
+
+
+@pytest.mark.parametrize(
+    "offset",
+    ["-1", str(-(2**63) - 1), str(LARGEST_OFFSET + 1), "9" * 30, "9" * 5000],
+    ids=["negative", "below-bigint", "one-too-large", "30-digits", "5000-digits"],
+)
+def test_an_offset_out_of_range_returns_422_without_reading_rates(
+    client_with_db, save_rates, api_key, db_connection, offset
+):
+    save_rates(*days(3))
+    # Without this, a database error would be raised here instead of sent as a 500.
+    client = TestClient(
+        app, headers={"X-API-Key": api_key}, raise_server_exceptions=False
+    )
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(db_connection, "before_cursor_execute", record)
+    try:
+        response = client.get(URL, params={"base": "USD", "offset": offset})
+    finally:
+        event.remove(db_connection, "before_cursor_execute", record)
+
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert set(error) == {"code", "message", "details", "request_id"}
+    assert error["code"] == "VALIDATION_ERROR"
+    assert [item["field"] for item in error["details"]["fields"]] == ["query.offset"]
+    if len(offset) > 2:  # "-1" is too short to search for.
+        assert offset not in response.text
+    # Only the API key was looked up. Nothing was read for the history itself.
+    [key_check] = statements
+    assert "FROM api_keys" in key_check
 
 
 @pytest.mark.parametrize(

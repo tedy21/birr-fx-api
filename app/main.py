@@ -8,15 +8,21 @@ from pydantic import BaseModel
 from app.config import get_settings
 from app.db import check_database, get_engine
 from app.errors import ApiError, install_error_handling
+from app.redis_client import build_redis, check_redis, close_redis
 from app.responses import Envelope, envelope
 from app.routes import auth, catalog, rates
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    get_settings()  # Stop startup if a setting is missing or invalid.
-    yield
-    get_engine().dispose()  # Close pooled database connections on shutdown.
+    settings = get_settings()  # Stop startup if a setting is missing or invalid.
+    # This opens no connection, so the app also starts while Redis is down.
+    app.state.redis = build_redis(settings)
+    try:
+        yield
+    finally:  # Close pooled connections on shutdown, after the last request.
+        await close_redis(app.state.redis)
+        get_engine().dispose()
 
 
 app = FastAPI(title="Birr FX API", version="0.1.0", lifespan=lifespan)
@@ -39,13 +45,18 @@ class HealthData(BaseModel):
 )
 def get_health(
     database_ok: Annotated[bool, Depends(check_database)],
+    redis_ok: Annotated[bool, Depends(check_redis)],
 ) -> Envelope[HealthData]:
-    """Check that the API is running and can reach PostgreSQL."""
-    if not database_ok:
+    """Check that the API is running and can reach PostgreSQL and Redis."""
+    checks: dict[str, CheckResult] = {
+        "database": "ok" if database_ok else "unavailable",
+        "redis": "ok" if redis_ok else "unavailable",
+    }
+    if not (database_ok and redis_ok):
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "SERVICE_UNAVAILABLE",
             "A required service is unavailable.",
-            {"checks": {"database": "unavailable"}},
+            {"checks": checks},
         )
-    return envelope(HealthData(status="ok", checks={"database": "ok"}))
+    return envelope(HealthData(status="ok", checks=checks))

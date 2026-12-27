@@ -67,6 +67,67 @@ def test_login_and_registration_limits_have_safe_defaults(monkeypatch):
         load_settings()
 
 
+def test_redis_time_limits_have_safe_defaults():
+    settings = load_settings()
+
+    assert settings.redis_connect_timeout_seconds == 1.5
+    assert settings.redis_command_timeout_seconds == 1.0
+    assert settings.redis_deadline_seconds == 2.5
+    assert settings.redis_max_connections == 20
+
+
+@pytest.mark.parametrize(
+    "name", ["REDIS_CONNECT_TIMEOUT_SECONDS", "REDIS_COMMAND_TIMEOUT_SECONDS"]
+)
+@pytest.mark.parametrize("value", ["0", "-1", "11", "inf", "nan", "", "none"])
+def test_waiting_for_redis_can_never_be_unlimited(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError):
+        load_settings()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "redis://localhost",
+        "redis://localhost:6379/15",
+        "rediss://default:p%40ss%2Fword@redis.example:6380/0",
+        "redis://[::1]:6379/0",
+    ],
+)
+def test_redis_addresses_that_are_accepted(monkeypatch, url):
+    monkeypatch.setenv("REDIS_URL", url)
+
+    assert load_settings().redis_url.get_secret_value() == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://:hidden-word@localhost:6379/0",
+        "unix://:hidden-word@/run/redis.sock",
+        "redis://:hidden-word@:6379/0",
+        "redis://:hidden-word@localhost:not-a-port/0",
+        "redis://:hidden-word@localhost:6379/cache",
+        # These would switch off the time limit and the TLS certificate check.
+        "redis://:hidden-word@localhost:6379/0?socket_timeout=9999",
+        "rediss://:hidden-word@localhost:6379/0?ssl_cert_reqs=none",
+        # Unencoded characters that end the host name too early.
+        "redis://:hidden-word#x@localhost:6379/0",
+        "redis://:hidden-word/x@localhost:6379/0",
+    ],
+)
+def test_an_unclear_redis_address_stops_startup_without_showing_it(monkeypatch, url):
+    monkeypatch.setenv("REDIS_URL", url)
+
+    with pytest.raises(ValidationError) as error:
+        load_settings()
+
+    assert error.value.errors()[0]["loc"] == ("redis_url",)
+    assert "hidden-word" not in str(error.value)
+
+
 @pytest.mark.parametrize(
     "value", ["127.0.0.1", "10.0.0.0/8", "10.0.0.5, 172.16.0.0/12,2001:db8::/32"]
 )

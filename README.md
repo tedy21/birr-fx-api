@@ -21,6 +21,7 @@
 - **Reference rate API**: PostgreSQL-backed rate history, import records, currency/source catalogs, conversion, and source freshness status
 - **Account sign-in**: password registration and login, rotating refresh tokens with replay revocation, and session logout
 - **API key access**: keys can be created and revoked by account holders; data endpoints require an active `X-API-Key` and enforce a shared Redis limit (60 requests per minute by default)
+- **Safe when Redis fails**: limited routes return 503 within a fixed time instead of hanging or skipping the limit, and work again as soon as Redis does
 
 ## Roadmap
 
@@ -60,7 +61,7 @@ cp .env.example .env
 
 ```bash
 docker compose up --build
-curl http://127.0.0.1:8000/api/v1/health   # {"status":"ok"}
+curl http://127.0.0.1:8000/api/v1/health   # "status":"ok" for the database and Redis
 ```
 
 Interactive API docs: <http://127.0.0.1:8000/docs>

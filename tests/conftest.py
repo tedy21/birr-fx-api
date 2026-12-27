@@ -1,19 +1,22 @@
 import os
-import socket
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import nullcontext
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import BinaryIO
-from urllib.parse import unquote, urlsplit
+from typing import Annotated
 
 import pytest
+import redis.asyncio
+from fastapi import Depends
 from pydantic import SecretStr
 from sqlalchemy import create_engine, delete, insert, text
 
+from app.config import Settings, get_settings
 from app.models import RateObservation, User
+from app.redis_client import build_redis, close_redis, get_redis
+from tests.redis_proxy import RedisProxy
 
 FRANKFURTER_FIXTURES = Path(__file__).parent / "fixtures" / "frankfurter"
 
@@ -56,8 +59,6 @@ def db_engine():
 @pytest.fixture
 def test_settings():
     """Made-up settings, so tests never depend on the developer's .env file."""
-    from app.config import Settings
-
     return Settings(
         _env_file=None,
         database_url="postgresql+psycopg://unused@localhost/unused",
@@ -98,20 +99,25 @@ def api_key(make_api_key) -> str:
 
 
 @pytest.fixture
-def rate_limit_calls(monkeypatch) -> list[str]:
+def rate_limit_calls(monkeypatch) -> Iterator[list[str]]:
     """Replace only the Redis counter, never the checks around it.
 
     Each call is recorded, so tests can see whether a request was counted.
     Tests about rate limits use real Redis instead (see real_redis_client).
     """
+    from app.main import app
+
     calls: list[str] = []
 
-    def count(redis_url: str, key: str, window_seconds: int) -> tuple[int, int]:
+    async def count(redis, settings, key: str, window_seconds: int) -> tuple[int, int]:
+        assert redis is None  # Only the fake counter, never a real Redis.
         calls.append(key)
         return 1, window_seconds
 
     monkeypatch.setattr("app.rate_limit.increment_window_counter", count)
-    return calls
+    app.dependency_overrides[get_redis] = lambda: None
+    yield calls
+    app.dependency_overrides.pop(get_redis, None)
 
 
 @pytest.fixture
@@ -119,8 +125,7 @@ def client_with_db(db_connection, test_settings, api_key, rate_limit_calls):
     """Routes use the test connection, so every change is undone afterwards."""
     from fastapi.testclient import TestClient
 
-    from app.config import get_settings
-    from app.db import get_connection, get_transaction
+    from app.db import get_connection, get_connector, get_transaction
     from app.main import app
 
     def _test_transaction():
@@ -128,6 +133,7 @@ def client_with_db(db_connection, test_settings, api_key, rate_limit_calls):
             yield db_connection
 
     app.dependency_overrides[get_connection] = lambda: db_connection
+    app.dependency_overrides[get_connector] = lambda: lambda: nullcontext(db_connection)
     app.dependency_overrides[get_transaction] = _test_transaction
     app.dependency_overrides[get_settings] = lambda: test_settings
     # Every request sends a real key, so the production key check still runs.
@@ -135,10 +141,25 @@ def client_with_db(db_connection, test_settings, api_key, rate_limit_calls):
     app.dependency_overrides.clear()
 
 
+async def redis_for_one_request(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AsyncIterator[redis.asyncio.Redis]:
+    """A Redis client for one request, instead of the app's shared one.
+
+    Unless it starts the app, TestClient gives every request its own event loop,
+    and a pooled connection works only in the loop that opened it. The tests in
+    test_redis_reliability.py start the app, so they use the shared client.
+    """
+    client = build_redis(settings)
+    try:
+        yield client
+    finally:
+        await close_redis(client)
+
+
 @pytest.fixture
 def real_redis_client(client_with_db, redis_url, test_settings, monkeypatch):
     """The usual client, but with the real counter and the test Redis."""
-    from app.config import get_settings
     from app.main import app
     from app.redis_rate_limit import increment_window_counter
 
@@ -147,6 +168,7 @@ def real_redis_client(client_with_db, redis_url, test_settings, monkeypatch):
     )
     settings = test_settings.model_copy(update={"redis_url": SecretStr(redis_url)})
     app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_redis] = redis_for_one_request
     return client_with_db
 
 
@@ -213,36 +235,26 @@ def redis_url() -> Iterator[str]:
 @pytest.fixture
 def redis_command(redis_url):
     """Send a command to the test Redis, to set up or check a counter."""
-    from app.redis_rate_limit import _command
+    with _open_test_redis(redis_url) as client:
+        yield client.execute_command
 
-    with _open_test_redis(redis_url) as stream:
-        yield lambda *parts: _command(stream, *parts)
+
+@pytest.fixture
+def redis_proxy(redis_url) -> Iterator[RedisProxy]:
+    """The test Redis at an address where it can be stopped or made to hang."""
+    proxy = RedisProxy(redis_url)
+    yield proxy
+    proxy.close()
 
 
 def _flush_test_redis(url: str) -> None:
-    from app.redis_rate_limit import _command
-
-    with _open_test_redis(url) as stream:
-        _command(stream, "FLUSHDB")
+    with _open_test_redis(url) as client:
+        client.flushdb()
 
 
-@contextmanager
-def _open_test_redis(url: str) -> Iterator[BinaryIO]:
-    from app.redis_rate_limit import _command
-
-    parsed = urlsplit(url)
-    database = int(parsed.path.lstrip("/") or "0")
+def _open_test_redis(url: str) -> redis.Redis:
+    client = redis.Redis.from_url(url, socket_timeout=2)
     # Refuse database 0, the default most apps use, so a wrong URL cannot wipe it.
-    if database == 0:
+    if client.get_connection_kwargs().get("db", 0) == 0:
         pytest.fail("TEST_REDIS_URL must name a separate database, such as /15")
-    with (
-        socket.create_connection(
-            (parsed.hostname, parsed.port or 6379), timeout=2
-        ) as raw,
-        raw.makefile("rwb") as stream,
-    ):
-        if parsed.password is not None:
-            username = unquote(parsed.username) if parsed.username else "default"
-            _command(stream, "AUTH", username, unquote(parsed.password))
-        _command(stream, "SELECT", str(database))
-        yield stream
+    return client

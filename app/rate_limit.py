@@ -5,23 +5,27 @@ import logging
 from typing import Annotated
 
 from fastapi import Depends, Request, Response, status
+from redis.asyncio import Redis
 
 from app.config import Settings, get_settings
 from app.errors import ApiError
-from app.redis_rate_limit import RedisUnavailable, increment_window_counter
+from app.redis_client import RedisUnavailable, get_redis
+from app.redis_rate_limit import increment_window_counter
 
 logger = logging.getLogger(__name__)
 
 AppSettings = Annotated[Settings, Depends(get_settings)]
+SharedRedis = Annotated[Redis, Depends(get_redis)]
 
 MINUTE = 60
 HOUR = 60 * MINUTE
 
 
-def enforce_limit(
+async def enforce_limit(
     request: Request,
     response: Response,
     settings: Settings,
+    redis: Redis,
     *,
     counter: str,
     limit: int,
@@ -33,8 +37,8 @@ def enforce_limit(
     If Redis is unavailable the request is refused with 503, never let through.
     """
     try:
-        count, seconds_left = increment_window_counter(
-            settings.redis_url.get_secret_value(), counter, window_seconds
+        count, seconds_left = await increment_window_counter(
+            redis, settings, counter, window_seconds
         )
     except RedisUnavailable as error:
         logger.warning("Rate limiter unavailable: %s", error)
@@ -80,11 +84,14 @@ def client_network(request: Request) -> str:
     return str(ipaddress.IPv6Network((int(address), 64), strict=False))
 
 
-def limit_logins(request: Request, response: Response, settings: AppSettings) -> None:
-    enforce_limit(
+async def limit_logins(
+    request: Request, response: Response, settings: AppSettings, redis: SharedRedis
+) -> None:
+    await enforce_limit(
         request,
         response,
         settings,
+        redis,
         counter=f"birr:login:{client_network(request)}",
         limit=settings.login_attempts_per_minute,
         window_seconds=MINUTE,
@@ -92,13 +99,14 @@ def limit_logins(request: Request, response: Response, settings: AppSettings) ->
     )
 
 
-def limit_registrations(
-    request: Request, response: Response, settings: AppSettings
+async def limit_registrations(
+    request: Request, response: Response, settings: AppSettings, redis: SharedRedis
 ) -> None:
-    enforce_limit(
+    await enforce_limit(
         request,
         response,
         settings,
+        redis,
         counter=f"birr:register:{client_network(request)}",
         limit=settings.registration_attempts_per_hour,
         window_seconds=HOUR,

@@ -14,7 +14,8 @@ from app.config import get_settings
 from app.db import build_engine, get_transaction
 from app.main import app
 from app.models import User
-from tests.conftest import _test_database_url
+from app.redis_client import get_redis
+from tests.conftest import _test_database_url, redis_for_one_request
 
 LOGIN_URL = "/api/v1/auth/login"
 REGISTER_URL = "/api/v1/auth/register"
@@ -240,6 +241,7 @@ def committing(redis_url, test_settings):
 
     app.dependency_overrides[get_transaction] = real_transaction
     app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_redis] = redis_for_one_request
     try:
         yield engine, domain
     finally:

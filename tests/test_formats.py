@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from app.db import check_database
 from app.errors import ApiError, install_error_handling
 from app.main import app
+from app.redis_client import check_redis
 
 
 class Login(BaseModel):
@@ -44,6 +45,7 @@ test_client = TestClient(make_test_app(), raise_server_exceptions=False)
 
 def test_success_uses_data_and_meta_with_a_utc_timestamp():
     app.dependency_overrides[check_database] = lambda: True
+    app.dependency_overrides[check_redis] = lambda: True
     try:
         response = TestClient(app).get("/api/v1/health")
     finally:

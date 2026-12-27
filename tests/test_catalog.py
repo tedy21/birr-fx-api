@@ -6,7 +6,7 @@ from sqlalchemy import delete
 from sqlalchemy.exc import OperationalError
 
 from app.config import get_settings
-from app.db import get_connection
+from app.db import get_connector
 from app.main import app
 from app.models import Currency, ImportRun, RateObservation, Source
 
@@ -113,10 +113,10 @@ def test_returns_503_when_the_database_is_down(path, test_settings):
     def database_down():
         raise OperationalError("SELECT 1", {}, Exception("host=secret-db-host"))
 
-    app.dependency_overrides[get_connection] = database_down
+    app.dependency_overrides[get_connector] = lambda: database_down
     app.dependency_overrides[get_settings] = lambda: test_settings
     try:
-        response = TestClient(app).get(path)
+        response = TestClient(app).get(path, headers={"X-API-Key": "birr_any"})
     finally:
         app.dependency_overrides.clear()
 

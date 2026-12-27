@@ -1,5 +1,6 @@
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager
 from functools import lru_cache
 
 from sqlalchemy import Connection, Engine, create_engine, text
@@ -42,6 +43,14 @@ def database_is_available(engine: Engine) -> bool:
 
 def check_database() -> bool:
     return database_is_available(get_engine())
+
+
+def get_connector() -> Callable[[], AbstractContextManager[Connection]]:
+    """Lend a way to open a connection, for code that must return it early.
+
+    get_connection() keeps its connection until the request ends.
+    """
+    return get_engine().connect
 
 
 def get_connection() -> Iterator[Connection]:

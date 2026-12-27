@@ -102,7 +102,7 @@ An account can have 3 active keys. Creating another returns 409 with the code `A
 
 `DELETE /auth/api-keys/{id}` returns 204 once the key is revoked, and the key is refused from then on. Revoking cannot be undone. A missing key, another user's key and a key that is already revoked all return the same 404, and the first `revoked_at` is kept. Owners can still revoke an expired key.
 
-In week 1, `/health` checks only that the API is running. Add PostgreSQL in week 2 and Redis in week 5.
+In week 1, `/health` checks only that the API is running. Add PostgreSQL in week 2 and Redis in week 5. If a service is down, the 503 names it, such as `{"checks": {"database": "ok", "redis": "unavailable"}}`.
 
 ### Rates
 
@@ -238,7 +238,11 @@ Set limits through environment variables. These are the starting values:
 - Use one atomic Redis operation to count the request and set the expiry. The time window starts with the first request. This is simple, but allows a short burst when one window ends and the next begins.
 - Check that an API key is valid before counting its request. Missing, unknown, revoked and expired keys are never counted.
 - Add `X-RateLimit-Limit` and `X-RateLimit-Remaining` to every response to a counted request, including errors such as 404 and 422. Add `Retry-After` to 429 responses: the whole seconds until the window ends, rounded up, so waiting that long is always enough.
-- If Redis is unavailable, limited routes return 503.
+- If Redis is unavailable, limited routes return 503 with the code `RATE_LIMITER_UNAVAILABLE`. Never let a request through uncounted.
+- Never wait long for Redis. Wait at most 1.5 seconds to connect and 1 second for each reply, and at most 2.5 seconds in total for one request, whatever goes wrong. These are settings with an upper limit, so waiting can never be unlimited.
+- Never repeat a count automatically. Redis may have counted the request before its reply was lost, so a repeat could count it twice. For the same reason, a request that got a 503 may still have been counted.
+- All requests share one pool of at most 20 connections, which closes when the app stops. The app also starts while Redis is down, and works again as soon as Redis does.
+- While a request waits for Redis, it holds no database connection and no worker thread, so routes that do not need Redis still work.
 - For login and registration, count every attempt, including successful and invalid ones. Only malformed JSON is not counted, because it is refused earlier. Check the limit first, so a refused attempt opens no database connection and hashes no password.
 - Trust forwarded IP addresses only when they come from the host's proxy. Uvicorn does this: `FORWARDED_ALLOW_IPS` lists the trusted proxies, and it takes the last address in `X-Forwarded-For` that is not one of them. Entries to the left can be fake. The app refuses to start if the list trusts every address, such as `*`.
 - Count IPv6 clients by their /64 network, because one user usually has all of its addresses.

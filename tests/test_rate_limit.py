@@ -1,5 +1,6 @@
 """Each API key may send 60 requests a minute. These tests use real Redis."""
 
+import asyncio
 import logging
 import math
 import socket
@@ -16,11 +17,12 @@ from sqlalchemy import delete, func, insert, update
 
 from app.auth import create_access_token, create_api_key, revoke_api_key
 from app.config import get_settings
-from app.db import build_engine, check_database, get_connection
+from app.db import build_engine, check_database, get_connection, get_connector
 from app.main import app
 from app.models import ApiKey, User
+from app.redis_client import build_redis, close_redis, get_redis
 from app.redis_rate_limit import increment_window_counter
-from tests.conftest import _test_database_url
+from tests.conftest import _test_database_url, redis_for_one_request
 
 DATA_URL = "/api/v1/currencies"
 
@@ -236,7 +238,9 @@ def test_simultaneous_requests_get_exactly_60_successes_per_key(
         )
         keys = [create_api_key(connection, user_id, name).key for name in "ab"]
     app.dependency_overrides[get_connection] = real_connection
+    app.dependency_overrides[get_connector] = lambda: engine.connect
     app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_redis] = redis_for_one_request
 
     def send(key: str) -> tuple[str, int, str]:
         response = TestClient(app).get(DATA_URL, headers={"X-API-Key": key})
@@ -260,32 +264,50 @@ def test_simultaneous_requests_get_exactly_60_successes_per_key(
         assert refused == ["0"] * 15
 
 
-def test_simultaneous_counts_are_never_lost_or_repeated(redis_url):
-    with ThreadPoolExecutor(max_workers=50) as pool:
-        results = list(
-            pool.map(
-                lambda _: increment_window_counter(redis_url, "birr:rate:same", 60),
-                range(200),
+@pytest.fixture
+def redis_settings(redis_url, test_settings):
+    return test_settings.model_copy(update={"redis_url": SecretStr(redis_url)})
+
+
+def test_simultaneous_counts_are_never_lost_or_repeated(redis_settings):
+    async def count_200_times() -> list[tuple[int, int]]:
+        client = build_redis(redis_settings)
+        try:
+            # Ten times more than the pool has connections, so most must wait.
+            return await asyncio.gather(
+                *(
+                    increment_window_counter(
+                        client, redis_settings, "birr:rate:same", 60
+                    )
+                    for _ in range(200)
+                )
             )
-        )
+        finally:
+            await close_redis(client)
+
+    results = asyncio.run(count_200_times())
 
     assert sorted(count for count, _ in results) == list(range(1, 201))
     assert all(1 <= seconds_left <= 60 for _, seconds_left in results)
 
 
-def test_nobody_ever_sees_a_counter_without_an_expiry(redis_url, redis_command):
+def test_nobody_ever_sees_a_counter_without_an_expiry(redis_settings, redis_command):
     """Counting and setting the expiry are one step, even for another client.
 
     If they were two, a crash between them would leave a counter that never ends.
     """
     stop = threading.Event()
 
-    def keep_counting() -> None:
+    async def keep_counting() -> None:
+        client = build_redis(redis_settings)
         while not stop.is_set():
-            increment_window_counter(redis_url, "birr:rate:watched", 60)
+            await increment_window_counter(
+                client, redis_settings, "birr:rate:watched", 60
+            )
+        await close_redis(client)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        workers = [pool.submit(keep_counting) for _ in range(4)]
+        workers = [pool.submit(asyncio.run, keep_counting()) for _ in range(4)]
         try:
             seen = set()
             for _ in range(500):
@@ -311,7 +333,7 @@ def silent_redis_url():
         yield f"redis://:secret-password@127.0.0.1:{server.getsockname()[1]}/0"
 
 
-@pytest.mark.parametrize("failure", ["refused", "silent", "error"])
+@pytest.mark.parametrize("failure", ["refused", "silent", "error", "login"])
 def test_a_redis_failure_returns_503_and_never_lets_requests_through(
     real_redis_client, redis_url, silent_redis_url, test_settings, caplog, failure
 ):
@@ -321,6 +343,8 @@ def test_a_redis_failure_returns_503_and_never_lets_requests_through(
         "silent": silent_redis_url,
         # The test Redis has no such database, so it replies with an error.
         "error": redis_url.rsplit("/", 1)[0] + "/999999",
+        # The test Redis has no password, so it refuses the login.
+        "login": redis_url.replace("://", "://:secret-password@", 1),
     }[failure]
     working = app.dependency_overrides[get_settings]
     app.dependency_overrides[get_settings] = lambda: test_settings.model_copy(

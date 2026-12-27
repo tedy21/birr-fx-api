@@ -11,7 +11,7 @@ from sqlalchemy import Connection, delete, func, insert, select, update
 
 from app.auth import create_access_token, create_api_key, hash_token, revoke_api_key
 from app.config import get_settings
-from app.db import build_engine, get_connection, get_transaction
+from app.db import build_engine, get_connection, get_connector, get_transaction
 from app.errors import ApiError
 from app.main import app
 from app.models import ApiKey, User
@@ -273,6 +273,7 @@ def committed_key(test_settings, rate_limit_calls):
 
     app.dependency_overrides[get_transaction] = real_transaction
     app.dependency_overrides[get_connection] = real_connection
+    app.dependency_overrides[get_connector] = lambda: engine.connect
     app.dependency_overrides[get_settings] = lambda: test_settings
     email = f"revoke-{uuid.uuid4().hex}@example.com"
     try:

@@ -1,5 +1,7 @@
 import ipaddress
+import re
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from pydantic import Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -14,6 +16,11 @@ class Settings(BaseSettings):
 
     database_url: SecretStr = Field(min_length=1)
     redis_url: SecretStr = Field(min_length=1)
+    # How long to wait for Redis, in seconds. The upper limits are there so that a
+    # typing mistake cannot make requests wait for minutes.
+    redis_connect_timeout_seconds: float = Field(default=1.5, gt=0, le=10)
+    redis_command_timeout_seconds: float = Field(default=1.0, gt=0, le=10)
+    redis_max_connections: int = Field(default=20, ge=1, le=1000)
     jwt_secret: SecretStr = Field(min_length=32)
     rates_source_url: HttpUrl
     # A source is stale if its newest rate is more than this many days old.
@@ -28,6 +35,40 @@ class Settings(BaseSettings):
     # Uvicorn reads this variable itself, to decide which proxies may tell it the
     # client's IP address. It is here only so that an unsafe value stops startup.
     forwarded_allow_ips: str = "127.0.0.1,::1"
+
+    @property
+    def redis_deadline_seconds(self) -> float:
+        """The longest that one request may spend on Redis, whatever goes wrong."""
+        return self.redis_connect_timeout_seconds + self.redis_command_timeout_seconds
+
+    @field_validator("redis_url")
+    @classmethod
+    def _require_a_plain_redis_url(cls, value: SecretStr) -> SecretStr:
+        """Stop startup if the Redis client would misread the address.
+
+        Options after a "?" are refused, because they silently replace the
+        timeouts above and can turn off TLS certificate checks.
+        """
+        try:
+            url = urlsplit(value.get_secret_value())
+            is_plain = (
+                url.scheme in {"redis", "rediss"}
+                and bool(url.hostname)
+                and url.port != 0  # Reading an invalid port raises ValueError.
+                and re.fullmatch(r"(/[0-9]*)?", url.path) is not None
+                and not url.query
+                and not url.fragment
+            )
+        except ValueError:
+            is_plain = False
+        if not is_plain:
+            # Never repeat any part of the address: it can hold a password.
+            raise ValueError(
+                "Must look like redis://user:password@host:6379/0, or rediss:// for"
+                " TLS, with no ?options. Percent-encode special characters in the"
+                " password"
+            )
+        return value
 
     @field_validator("forwarded_allow_ips")
     @classmethod

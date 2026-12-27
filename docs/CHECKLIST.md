@@ -12,7 +12,7 @@ The full design is in [API_DESIGN.md](API_DESIGN.md). **Read only the part you n
 
 The weeks are a guide, not a deadline.
 
-**Current step: 5.7**
+**Current step: 5.8**
 
 ## Week 0: Plan and repository
 
@@ -140,6 +140,7 @@ Design: [sections 8 to 10](API_DESIGN.md#8-security).
 Fix each one in its own commit, separate from the weekly steps.
 
 - [ ] `GET /rates/historical` returns 500 instead of 422 when `offset` is too large for PostgreSQL's `BIGINT`, such as `9223372036854775808` (2^63). Found on 2026-12-25. Cause: `HistoryFilters.offset` in `app/rates.py` has no maximum. Fix: add one, and test the largest allowed value and one above it
+- [ ] When about 60 or more requests that use the database arrive together, most of them stall for up to 30 seconds and then fail with 500. Found on 2026-12-26. It also happens while Redis works, and before step 5.8. Cause: `get_connection` and `get_transaction` in `app/db.py` hold one of the 15 pooled connections while the request waits for one of the 40 worker threads, and all of those threads are waiting for a connection. Fix: open the connection inside the same thread that uses it, or let only as many requests as there are connections go past that point. Test with 100 requests at once, and with many requests waiting when Redis comes back
 
 ## Later
 

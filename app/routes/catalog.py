@@ -7,28 +7,26 @@ from fastapi import APIRouter, Depends, Path
 from sqlalchemy import Connection
 
 from app import catalog, source_status
-from app.api_access import ApiAccess
+from app.api_access import require_api_access
 from app.config import Settings, get_settings
 from app.db import get_connection
 from app.responses import Envelope, envelope
 
-router = APIRouter(prefix="/api/v1")
+# The check runs before each route opens its own database connection, so a request
+# that waits for Redis holds none.
+router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_access)])
 
 DbConnection = Annotated[Connection, Depends(get_connection)]
 
 
 @router.get("/currencies")
-def get_currencies(
-    connection: DbConnection, api_key_id: ApiAccess
-) -> Envelope[list[catalog.CurrencyOut]]:
+def get_currencies(connection: DbConnection) -> Envelope[list[catalog.CurrencyOut]]:
     """List the supported currencies, sorted by code."""
     return envelope(catalog.list_currencies(connection))
 
 
 @router.get("/sources")
-def get_sources(
-    connection: DbConnection, api_key_id: ApiAccess
-) -> Envelope[list[catalog.SourceOut]]:
+def get_sources(connection: DbConnection) -> Envelope[list[catalog.SourceOut]]:
     """List the rate sources, with their links and the credit to show."""
     return envelope(catalog.list_sources(connection))
 
@@ -37,7 +35,6 @@ def get_sources(
 def get_source_status(
     source_id: Annotated[str, Path(pattern=r"^[a-z][a-z0-9_]*$", max_length=32)],
     connection: DbConnection,
-    api_key_id: ApiAccess,
     settings: Annotated[Settings, Depends(get_settings)],
     # A dependency, so tests can choose the date instead of using the clock.
     today: Annotated[date, Depends(source_status.today_in_addis_ababa)],

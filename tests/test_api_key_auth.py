@@ -10,9 +10,16 @@ from sqlalchemy import delete, func, insert, select, update
 
 from app.auth import create_access_token, hash_token, revoke_api_key
 from app.config import get_settings
-from app.db import build_engine, check_database, get_connection, get_transaction
+from app.db import (
+    build_engine,
+    check_database,
+    get_connection,
+    get_connector,
+    get_transaction,
+)
 from app.main import app
 from app.models import ApiKey, User
+from app.redis_client import check_redis
 from tests.conftest import _test_database_url
 
 KEYS_URL = "/api/v1/auth/api-keys"
@@ -135,6 +142,7 @@ def test_key_management_never_accepts_an_api_key(
 @pytest.mark.parametrize(("method", "path"), OPEN_ROUTES)
 def test_open_routes_need_no_credentials(no_credentials, method, path):
     app.dependency_overrides[check_database] = lambda: True
+    app.dependency_overrides[check_redis] = lambda: True
 
     response = no_credentials.request(method, path)
 
@@ -339,6 +347,7 @@ def test_a_key_created_with_an_expiry_date_really_stops_working(
 
     app.dependency_overrides[get_transaction] = real_transaction
     app.dependency_overrides[get_connection] = real_connection
+    app.dependency_overrides[get_connector] = lambda: engine.connect
     app.dependency_overrides[get_settings] = lambda: test_settings
     with engine.begin() as connection:
         user_id = connection.scalar(

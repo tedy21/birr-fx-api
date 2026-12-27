@@ -1,9 +1,9 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from app.db import check_database
+from app.db import check_database, get_connector
 from app.main import app
-from app.redis_client import check_redis
+from app.redis_client import check_redis, get_redis
 
 client = TestClient(app)
 
@@ -54,3 +54,19 @@ def test_health_returns_503_and_names_the_service_that_is_down(
             "redis": "ok" if redis else "unavailable",
         }
     }
+
+
+def test_liveness_never_uses_the_database_or_redis(monkeypatch):
+    def must_not_be_used(*args, **kwargs):
+        raise AssertionError("Liveness must not depend on another service")
+
+    monkeypatch.setattr("app.db.get_engine", must_not_be_used)
+    for dependency in (check_database, check_redis, get_redis, get_connector):
+        app.dependency_overrides[dependency] = must_not_be_used
+    try:
+        response = client.get("/api/v1/health/live")
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {"status": "ok"}

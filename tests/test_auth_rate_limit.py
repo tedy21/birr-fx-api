@@ -3,6 +3,7 @@
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,7 +12,7 @@ from sqlalchemy import delete, func, select
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.config import get_settings
-from app.db import build_engine, get_transaction
+from app.db import build_engine, get_transactor
 from app.main import app
 from app.models import User
 from app.redis_client import get_redis
@@ -208,9 +209,9 @@ def test_a_refused_attempt_uses_no_database_or_password_hashing(
 
     def transaction():
         used.append("database")
-        yield None
+        return nullcontext()
 
-    app.dependency_overrides[get_transaction] = transaction
+    app.dependency_overrides[get_transactor] = lambda: transaction
     monkeypatch.setattr("app.auth.verify_password", lambda *a: used.append("hash"))
     monkeypatch.setattr("app.auth.hash_password", lambda *a: used.append("hash"))
     if reason == "over-the-limit":
@@ -235,11 +236,7 @@ def committing(redis_url, test_settings):
     settings = test_settings.model_copy(update={"redis_url": SecretStr(redis_url)})
     domain = f"{uuid.uuid4().hex}.example.com"
 
-    def real_transaction():
-        with engine.begin() as connection:
-            yield connection
-
-    app.dependency_overrides[get_transaction] = real_transaction
+    app.dependency_overrides[get_transactor] = lambda: engine.begin
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_redis] = redis_for_one_request
     try:

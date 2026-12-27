@@ -142,16 +142,16 @@ def client_with_db(db_connection, test_settings, api_key, rate_limit_calls):
     """Routes use the test connection, so every change is undone afterwards."""
     from fastapi.testclient import TestClient
 
-    from app.db import get_connection, get_connector, get_transaction
+    from app.db import get_connector, get_transactor
     from app.main import app
 
+    @contextmanager
     def _test_transaction():
         with db_connection.begin_nested():
             yield db_connection
 
-    app.dependency_overrides[get_connection] = lambda: db_connection
     app.dependency_overrides[get_connector] = lambda: lambda: nullcontext(db_connection)
-    app.dependency_overrides[get_transaction] = _test_transaction
+    app.dependency_overrides[get_transactor] = lambda: _test_transaction
     app.dependency_overrides[get_latest_cache] = NoCache
     app.dependency_overrides[get_settings] = lambda: test_settings
     # Every request sends a real key, so the production key check still runs.

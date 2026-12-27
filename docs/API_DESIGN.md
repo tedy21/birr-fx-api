@@ -73,6 +73,7 @@ All paths below start with `/api/v1`.
 | Method and path | Auth | Success |
 |---|---|---|
 | `GET /health` | None | 200, or 503 if a required service is down |
+| `GET /health/live` | None | 200 while the API itself is running |
 | `POST /auth/register` | None | 201, new account without its password |
 | `POST /auth/login` | None | 200, access and refresh tokens |
 | `POST /auth/refresh` | Refresh token in the body | 200, new token pair |
@@ -104,6 +105,11 @@ An account can have 3 active keys. Creating another returns 409 with the code `A
 
 In week 1, `/health` checks only that the API is running. Add PostgreSQL in week 2 and Redis in week 5. If a service is down, the 503 names it, such as `{"checks": {"database": "ok", "redis": "unavailable"}}`.
 
+The two health routes answer different questions:
+
+- **`/health/live` (liveness): is the API itself running?** It uses no database, Redis or worker thread, so it answers quickly even while they are down or busy. Use it to decide whether to restart the API.
+- **`/health` (dependency health): can the API do its work?** It checks PostgreSQL and Redis. Do not restart the API because of it, since a restart repairs neither. It can be slow when they are: up to 2.5 seconds for Redis, and longer if it has to wait for a database connection.
+
 ### Rates
 
 These all need an API key from week 5. Keep them local until then.
@@ -124,6 +130,15 @@ These all need an API key from week 5. Keep them local until then.
 **History:** both dates are included. If `start_date` is after `end_date`, return 422. Sort by newest `effective_date`, then highest `id`, so the order is always clear. `limit` is 50 by default and 200 at most. `offset` starts at 0 and can be at most 9223372036854775807, the largest `BIGINT` in PostgreSQL. A value outside these limits returns 422 and is never changed to fit.
 
 **Source status:** returns `last_attempt_at`, `last_success_at`, `last_status`, `latest_effective_date` and `is_stale`. A source is stale if it has no rates, or its newest rate is more than 4 days before today's date in Addis Ababa. This allows for weekends and some holidays. Set the limit through an environment variable. `last_success_at` includes imports with conflicts. Work out `is_stale` for each request. Do not cache it.
+
+### Database connections
+
+SQLAlchemy lends at most 15 connections, and FastAPI runs sync code in 40 worker threads. Many requests share both.
+
+- **Rule:** open, use and return a connection inside one function, with `with connect() as connection:` for reading or `with begin() as connection:` for writing. `begin` commits at the end of the block, or rolls back after an error. Build a success response for a write only after the block.
+- **Why:** FastAPI runs each sync dependency and each route as a separate job in a worker thread. Until 2026-12-27, a dependency opened the connection, so a request held it while waiting for its next thread. With about 60 requests at once, all 40 threads waited for a connection, and all 15 connections belonged to requests that waited for a thread. Nothing moved for 30 seconds, and then many requests failed with 500.
+- **Now:** a request that holds a connection already has its thread, so it can always finish and return the connection. Dependencies lend only a way to open one. Extra requests wait their turn.
+- **Limits that remain:** a request waits at most 30 seconds for a free connection, which is SQLAlchemy's default, and then gets a 503. There is no time limit for a single query, so a query that hangs keeps its connection. If PostgreSQL is slow enough, requests can therefore still be slow or fail.
 
 ## 5. Conversion
 
@@ -207,7 +222,7 @@ Every error uses this format. The same request ID is also sent in the `X-Request
 | 422 | Invalid input, including invalid JSON |
 | 429 | Too many requests |
 | 500 | Unexpected error, shown with a general message |
-| 503 | PostgreSQL or Redis is unavailable |
+| 503 | PostgreSQL or Redis is unavailable, or no database connection became free in time |
 
 - Use this format for FastAPI's own errors too. Validation details may include the field name and reason, but **never the submitted value**, because it could be a password or token.
 - Never return internal errors or secrets.

@@ -1,8 +1,10 @@
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from functools import lru_cache
+from typing import Annotated
 
+from fastapi import Depends
 from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -45,21 +47,27 @@ def check_database() -> bool:
     return database_is_available(get_engine())
 
 
-def get_connector() -> Callable[[], AbstractContextManager[Connection]]:
-    """Lend a way to open a connection, for code that must return it early.
+type Connect = Callable[[], AbstractContextManager[Connection]]
 
-    get_connection() keeps its connection until the request ends.
-    """
+
+# These lend a way to open a connection, never an open connection. FastAPI runs each
+# sync dependency and route as a separate job in a worker thread. If a dependency
+# opened the connection, the request would hold it while waiting for its next thread.
+# With enough requests, every thread waits for a connection, and every connection
+# belongs to a request that waits for a thread, so nothing moves.
+def get_connector() -> Connect:
+    """For reading: `with connect() as connection:`, all inside one function."""
     return get_engine().connect
 
 
-def get_connection() -> Iterator[Connection]:
-    """Lend one pooled connection to a request, and return it when the request ends."""
-    with get_engine().connect() as connection:
-        yield connection
+def get_transactor() -> Connect:
+    """For writing: `with begin() as connection:` commits, or rolls back on error.
+
+    Leave the block before returning a response, so that a failed commit can never
+    follow a success.
+    """
+    return get_engine().begin
 
 
-def get_transaction() -> Iterator[Connection]:
-    """Lend a connection inside a transaction; commit on success, roll back on error."""
-    with get_engine().begin() as connection:
-        yield connection
+Connector = Annotated[Connect, Depends(get_connector)]
+Transactor = Annotated[Connect, Depends(get_transactor)]

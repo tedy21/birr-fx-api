@@ -2,7 +2,6 @@
 
 import threading
 import uuid
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -11,7 +10,7 @@ from sqlalchemy import Connection, delete, func, insert, select, update
 
 from app.auth import create_access_token, create_api_key, hash_token, revoke_api_key
 from app.config import get_settings
-from app.db import build_engine, get_connection, get_connector, get_transaction
+from app.db import build_engine, get_connector, get_transactor
 from app.errors import ApiError
 from app.main import app
 from app.models import ApiKey, User
@@ -263,16 +262,7 @@ def committed_key(test_settings, rate_limit_calls):
     """A saved key and a client whose requests commit. Deleted afterwards."""
     engine = build_engine(_test_database_url())
 
-    def real_transaction() -> Iterator[Connection]:
-        with engine.begin() as connection:
-            yield connection
-
-    def real_connection() -> Iterator[Connection]:
-        with engine.connect() as connection:
-            yield connection
-
-    app.dependency_overrides[get_transaction] = real_transaction
-    app.dependency_overrides[get_connection] = real_connection
+    app.dependency_overrides[get_transactor] = lambda: engine.begin
     app.dependency_overrides[get_connector] = lambda: engine.connect
     app.dependency_overrides[get_settings] = lambda: test_settings
     email = f"revoke-{uuid.uuid4().hex}@example.com"

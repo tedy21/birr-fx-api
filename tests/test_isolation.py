@@ -37,10 +37,10 @@ def app_engine(request, monkeypatch, test_settings):
 
 
 def test_every_request_uses_read_committed(app_engine):
-    for dependency in (db.get_connection, db.get_transaction):
-        lent = dependency()
-        level = next(lent).scalar(text("SHOW transaction_isolation"))
-        lent.close()
+    for dependency in (db.get_connector, db.get_transactor):
+        connect = dependency()
+        with connect() as connection:
+            level = connection.scalar(text("SHOW transaction_isolation"))
         assert level == "read committed"
 
 

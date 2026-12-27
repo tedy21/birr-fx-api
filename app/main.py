@@ -39,6 +39,20 @@ class HealthData(BaseModel):
     checks: dict[str, CheckResult]
 
 
+class LivenessData(BaseModel):
+    status: Literal["ok"]
+
+
+@app.get("/api/v1/health/live")
+async def get_liveness() -> Envelope[LivenessData]:
+    """Check only that the API itself is running.
+
+    It uses no worker thread, database or Redis, so it answers even while they are
+    down or busy. Restarting the API would not repair them.
+    """
+    return envelope(LivenessData(status="ok"))
+
+
 @app.get(
     "/api/v1/health",
     responses={503: {"description": "A required service is down"}},

@@ -13,9 +13,8 @@ from app.config import get_settings
 from app.db import (
     build_engine,
     check_database,
-    get_connection,
     get_connector,
-    get_transaction,
+    get_transactor,
 )
 from app.main import app
 from app.models import ApiKey, User
@@ -42,6 +41,7 @@ ACCESS_TOKEN_ROUTES = [
 ]
 OPEN_ROUTES = [
     ("GET", "/api/v1/health"),
+    ("GET", "/api/v1/health/live"),
     ("POST", "/api/v1/auth/register"),
     ("POST", "/api/v1/auth/login"),
     ("POST", "/api/v1/auth/refresh"),
@@ -337,16 +337,7 @@ def test_a_key_created_with_an_expiry_date_really_stops_working(
     """The whole journey with real commits and the real clock."""
     engine = build_engine(_test_database_url())
 
-    def real_transaction():
-        with engine.begin() as connection:
-            yield connection
-
-    def real_connection():
-        with engine.connect() as connection:
-            yield connection
-
-    app.dependency_overrides[get_transaction] = real_transaction
-    app.dependency_overrides[get_connection] = real_connection
+    app.dependency_overrides[get_transactor] = lambda: engine.begin
     app.dependency_overrides[get_connector] = lambda: engine.connect
     app.dependency_overrides[get_settings] = lambda: test_settings
     with engine.begin() as connection:

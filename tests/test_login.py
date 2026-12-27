@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
 import jwt
@@ -14,7 +15,7 @@ from app.auth import (
     verify_password,
 )
 from app.config import get_settings
-from app.db import get_transaction
+from app.db import get_transactor
 from app.main import app
 from app.models import RefreshToken
 
@@ -27,10 +28,7 @@ VALID_PASSWORD = "correct-horse-battery-staple"
 def validation_client(test_settings, rate_limit_calls):
     """A client for input validation tests that never touch the database."""
 
-    def unused_transaction():
-        yield None
-
-    app.dependency_overrides[get_transaction] = unused_transaction
+    app.dependency_overrides[get_transactor] = lambda: nullcontext
     app.dependency_overrides[get_settings] = lambda: test_settings
     yield TestClient(app)
     app.dependency_overrides.clear()
@@ -103,7 +101,7 @@ def test_returns_503_when_database_is_down(test_settings, rate_limit_calls):
     def database_down():
         raise OperationalError("SELECT", {}, Exception("host=secret-db-host"))
 
-    app.dependency_overrides[get_transaction] = database_down
+    app.dependency_overrides[get_transactor] = lambda: database_down
     app.dependency_overrides[get_settings] = lambda: test_settings
     try:
         response = TestClient(app).post(

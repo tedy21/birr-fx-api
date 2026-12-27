@@ -1,22 +1,17 @@
 """Authenticate API keys and enforce their shared Redis request quota."""
 
-from collections.abc import Callable
-from contextlib import AbstractContextManager
 from typing import Annotated
 
 from fastapi import Depends, Header, Request, Response, status
-from sqlalchemy import Connection
 
 from app.auth import find_active_api_key
-from app.db import get_connector
+from app.db import Connector
 from app.errors import ApiError
 from app.rate_limit import MINUTE, AppSettings, SharedRedis, enforce_limit
 
 
 def check_api_key(
-    connect: Annotated[
-        Callable[[], AbstractContextManager[Connection]], Depends(get_connector)
-    ],
+    connect: Connector,
     api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
 ) -> int:
     """Require an active key and return its ID.

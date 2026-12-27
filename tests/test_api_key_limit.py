@@ -4,6 +4,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -22,7 +23,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.auth import create_access_token, create_api_key, revoke_api_key
 from app.config import get_settings
-from app.db import build_engine, get_transaction
+from app.db import build_engine, get_transactor
 from app.errors import ApiError
 from app.main import app
 from app.models import ApiKey, RefreshToken, User
@@ -185,11 +186,7 @@ def committed(test_settings):
         user_ids.append(user_id)
         return user_id
 
-    def real_transaction() -> Iterator[Connection]:
-        with engine.begin() as connection:
-            yield connection
-
-    app.dependency_overrides[get_transaction] = real_transaction
+    app.dependency_overrides[get_transactor] = lambda: engine.begin
     app.dependency_overrides[get_settings] = lambda: test_settings
     try:
         yield engine, new_user
@@ -297,8 +294,9 @@ def test_a_creation_blocks_neither_other_users_nor_the_owners_login(committed):
 def test_a_failed_creation_saves_nothing_and_releases_the_lock(committed, bearer):
     engine, new_user = committed
     user_id = new_user(keys=2)
-    working_transaction = app.dependency_overrides[get_transaction]
+    working_transaction = app.dependency_overrides[get_transactor]
 
+    @contextmanager
     def failing_transaction() -> Iterator[Connection]:
         with engine.begin() as connection:
             yield connection
@@ -306,14 +304,14 @@ def test_a_failed_creation_saves_nothing_and_releases_the_lock(committed, bearer
             assert saved_keys(connection, user_id) == 3
             raise OperationalError("COMMIT", {}, Exception("connection lost"))
 
-    app.dependency_overrides[get_transaction] = failing_transaction
+    app.dependency_overrides[get_transactor] = lambda: failing_transaction
     failed = TestClient(app).post(URL, json={"name": "lost"}, headers=bearer(user_id))
     assert failed.status_code == 503
     with engine.connect() as connection:
         assert saved_keys(connection, user_id) == 2
 
     # The place is still free, and nothing is left waiting for the lock.
-    app.dependency_overrides[get_transaction] = working_transaction
+    app.dependency_overrides[get_transactor] = working_transaction
     retried = TestClient(app).post(URL, json={"name": "retry"}, headers=bearer(user_id))
     assert retried.status_code == 201
 

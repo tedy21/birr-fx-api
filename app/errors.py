@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger(__name__)
@@ -157,4 +158,6 @@ def install_error_handling(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
     app.add_exception_handler(StarletteHTTPException, _handle_http_error)
     app.add_exception_handler(OperationalError, _handle_database_unavailable)
+    # Every pooled connection stayed busy for too long.
+    app.add_exception_handler(PoolTimeoutError, _handle_database_unavailable)
     app.add_exception_handler(Exception, _handle_unexpected_error)

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 
 import pytest
 from argon2 import PasswordHasher
@@ -8,7 +9,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.auth import hash_password, register_user
 from app.config import get_settings
-from app.db import get_transaction
+from app.db import get_transactor
 from app.errors import ApiError
 from app.main import app
 from app.models import User
@@ -21,10 +22,7 @@ VALID_PASSWORD = "correct-horse-battery-staple"
 def validation_client(test_settings, rate_limit_calls):
     """A client for input validation tests that never touch the database."""
 
-    def unused_transaction():
-        yield None
-
-    app.dependency_overrides[get_transaction] = unused_transaction
+    app.dependency_overrides[get_transactor] = lambda: nullcontext
     app.dependency_overrides[get_settings] = lambda: test_settings
     yield TestClient(app)
     app.dependency_overrides.clear()
@@ -79,7 +77,7 @@ def test_returns_503_when_database_is_down(test_settings, rate_limit_calls):
     def database_down():
         raise OperationalError("INSERT", {}, Exception("host=secret-db-host"))
 
-    app.dependency_overrides[get_transaction] = database_down
+    app.dependency_overrides[get_transactor] = lambda: database_down
     app.dependency_overrides[get_settings] = lambda: test_settings
     try:
         response = TestClient(app).post(

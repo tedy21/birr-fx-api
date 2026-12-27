@@ -17,7 +17,7 @@ from sqlalchemy import delete, func, insert, update
 
 from app.auth import create_access_token, create_api_key, revoke_api_key
 from app.config import get_settings
-from app.db import build_engine, check_database, get_connection, get_connector
+from app.db import build_engine, check_database, get_connector
 from app.main import app
 from app.models import ApiKey, User
 from app.redis_client import build_redis, close_redis, get_redis
@@ -226,10 +226,6 @@ def test_simultaneous_requests_get_exactly_60_successes_per_key(
     engine = build_engine(_test_database_url())
     settings = test_settings.model_copy(update={"redis_url": SecretStr(redis_url)})
 
-    def real_connection():
-        with engine.connect() as connection:
-            yield connection
-
     with engine.begin() as connection:
         user_id = connection.scalar(
             insert(User)
@@ -237,7 +233,6 @@ def test_simultaneous_requests_get_exactly_60_successes_per_key(
             .returning(User.id)
         )
         keys = [create_api_key(connection, user_id, name).key for name in "ab"]
-    app.dependency_overrides[get_connection] = real_connection
     app.dependency_overrides[get_connector] = lambda: engine.connect
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_redis] = redis_for_one_request

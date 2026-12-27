@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import logging
+from contextlib import contextmanager
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,7 +11,7 @@ from sqlalchemy import func, insert, select
 from sqlalchemy.exc import OperationalError
 
 from app.auth import create_access_token
-from app.db import get_transaction
+from app.db import get_transactor
 from app.main import app
 from app.models import ApiKey, User
 
@@ -213,11 +214,12 @@ def test_a_failed_commit_never_shows_a_key(
 ):
     """The key is shown once, so a success must mean that it was really saved."""
 
+    @contextmanager
     def commit_fails():
         yield db_connection
         raise OperationalError("COMMIT", {}, Exception("connection lost"))
 
-    app.dependency_overrides[get_transaction] = commit_fails
+    app.dependency_overrides[get_transactor] = lambda: commit_fails
     client = TestClient(app, raise_server_exceptions=False)
 
     response = client.post(URL, json={"name": "laptop"}, headers=owner_headers)

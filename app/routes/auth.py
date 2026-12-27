@@ -16,11 +16,10 @@ from pydantic import (
     Field,
     SecretStr,
 )
-from sqlalchemy import Connection
 
 from app import auth
 from app.config import Settings, get_settings
-from app.db import get_transaction
+from app.db import Transactor
 from app.errors import ApiError, error_response
 from app.rate_limit import limit_logins, limit_registrations
 from app.responses import Envelope, envelope
@@ -29,9 +28,6 @@ router = APIRouter(prefix="/api/v1/auth")
 
 MAX_BIGINT = 2**63 - 1  # The largest ID PostgreSQL can store or compare.
 
-# "function" commits before the response is sent. FastAPI's default commits after
-# it, so a failed commit could follow a success that shows an unsaved API key.
-DbTransaction = Annotated[Connection, Depends(get_transaction, scope="function")]
 AppSettings = Annotated[Settings, Depends(get_settings)]
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -148,14 +144,14 @@ class RefreshIn(BaseModel):
 )
 def register(
     payload: RegisterIn,
-    connection: DbTransaction,
+    begin: Transactor,
 ) -> Envelope[auth.UserOut]:
     """Create a new account and return it without its password."""
-    return envelope(
-        auth.register_user(
+    with begin() as connection:
+        user = auth.register_user(
             connection, payload.email, payload.password.get_secret_value()
         )
-    )
+    return envelope(user)
 
 
 @router.post(
@@ -170,18 +166,18 @@ def register(
 )
 def login(
     payload: LoginIn,
-    connection: DbTransaction,
+    begin: Transactor,
     settings: AppSettings,
 ) -> Envelope[auth.TokenPairOut]:
     """Log in with email and password to receive access and refresh tokens."""
-    return envelope(
-        auth.login_user(
+    with begin() as connection:
+        tokens = auth.login_user(
             connection,
             settings,
             payload.email,
             payload.password.get_secret_value(),
         )
-    )
+    return envelope(tokens)
 
 
 @router.post(
@@ -192,13 +188,16 @@ def login(
 def refresh(
     payload: RefreshIn,
     request: Request,
-    connection: DbTransaction,
+    begin: Transactor,
     settings: AppSettings,
 ) -> Envelope[auth.TokenPairOut] | JSONResponse:
     """Rotate a refresh token and revoke its family if an old token is reused."""
-    tokens = auth.refresh_user(
-        connection, settings, payload.refresh_token.get_secret_value()
-    )
+    with begin() as connection:
+        tokens = auth.refresh_user(
+            connection, settings, payload.refresh_token.get_secret_value()
+        )
+    # Committed by now, also when there are no tokens: a reused token has just
+    # revoked its family.
     if tokens is None:
         return error_response(
             request,
@@ -210,9 +209,10 @@ def refresh(
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(payload: RefreshIn, connection: DbTransaction) -> None:
+def logout(payload: RefreshIn, begin: Transactor) -> None:
     """Revoke the refresh-token family and end that login session."""
-    auth.revoke_refresh_family(connection, payload.refresh_token.get_secret_value())
+    with begin() as connection:
+        auth.revoke_refresh_family(connection, payload.refresh_token.get_secret_value())
 
 
 @router.post(
@@ -222,7 +222,7 @@ def logout(payload: RefreshIn, connection: DbTransaction) -> None:
 )
 def create_api_key(
     payload: ApiKeyIn,
-    connection: DbTransaction,
+    begin: Transactor,
     user_id: CurrentUserId,
 ) -> Envelope[auth.CreatedApiKeyOut]:
     """Create an API key. Its secret is returned only in this response.
@@ -233,14 +233,17 @@ def create_api_key(
 
     An account can have 3 active keys. Revoked and expired keys do not count.
     """
-    return envelope(
-        auth.create_api_key(connection, user_id, payload.name, payload.expires_at)
-    )
+    with begin() as connection:
+        created = auth.create_api_key(
+            connection, user_id, payload.name, payload.expires_at
+        )
+    # Only shown once it is really saved.
+    return envelope(created)
 
 
 @router.get("/api-keys")
 def list_api_keys(
-    connection: DbTransaction,
+    begin: Transactor,
     user_id: CurrentUserId,
 ) -> Envelope[list[auth.ApiKeyOut]]:
     """List your active API keys. Revoked and expired keys are left out.
@@ -248,7 +251,8 @@ def list_api_keys(
     Neither the key nor its hash is ever returned: use `key_prefix` to tell
     keys apart.
     """
-    return envelope(auth.list_api_keys(connection, user_id))
+    with begin() as connection:
+        return envelope(auth.list_api_keys(connection, user_id))
 
 
 @router.delete(
@@ -258,11 +262,12 @@ def list_api_keys(
 )
 def revoke_api_key(
     key_id: Annotated[int, Path(gt=0, le=MAX_BIGINT)],
-    connection: DbTransaction,
+    begin: Transactor,
     user_id: CurrentUserId,
 ) -> None:
     """Revoke one of your API keys. It stops working at once, permanently.
 
     Revoking it again returns 404, the same as a key that is not yours.
     """
-    auth.revoke_api_key(connection, user_id, key_id)
+    with begin() as connection:
+        auth.revoke_api_key(connection, user_id, key_id)

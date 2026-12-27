@@ -6,7 +6,7 @@ real importer. Only the feed is fake. Every rate is made up.
 
 import asyncio
 import logging
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from itertools import product
 
@@ -14,9 +14,10 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
 from pydantic import SecretStr
-from sqlalchemy import insert
+from sqlalchemy import func, insert, update
 
 from app import importer, rates, responses
+from app.auth import hash_token
 from app.latest_cache import (
     TIMEOUT_SECONDS,
     VERSION_KEY,
@@ -24,7 +25,7 @@ from app.latest_cache import (
     cache_key,
     start_new_version,
 )
-from app.models import RateObservation
+from app.models import ApiKey, RateObservation
 from app.rates import LatestFilters, LatestRates, RateOut
 from app.redis_client import build_redis, close_redis
 from tests.test_import_run import FakeFrankfurter
@@ -175,6 +176,56 @@ def test_a_cached_answer_still_needs_a_key_and_counts_towards_its_limit(
 
     assert left == ["59", "58", "57"]
     assert refused.status_code == 401
+    assert "123.456700" not in refused.text
+
+
+@pytest.mark.parametrize("change", ["revoked", "expired"])
+def test_a_key_that_stops_working_gets_no_cached_answer(
+    start_app, keys, save_rate, db_engine, change
+):
+    stopped, working = keys
+    now = func.now()
+    values = {
+        "revoked": {"revoked_at": now},
+        "expired": {"created_at": now - timedelta(days=1), "expires_at": now},
+    }[change]
+    save_rate("USD", "123.4567", date(2026, 1, 5))
+    with start_app() as client:
+        assert shown(get_latest(client, stopped)) == [("USD", "123.456700")]
+        save_rate("USD", "160.5", date(2026, 1, 6))  # The cache does not know.
+        with db_engine.begin() as connection:
+            connection.execute(
+                update(ApiKey)
+                .where(ApiKey.key_hash == hash_token(stopped))
+                .values(values)
+            )
+
+        refused = get_latest(client, stopped)
+        # The old rate shows that the answer is still in the cache.
+        assert shown(get_latest(client, working)) == [("USD", "123.456700")]
+
+    assert refused.status_code == 401
+    assert refused.json()["error"]["code"] == "INVALID_API_KEY"
+    assert "123.456700" not in refused.text
+
+
+@pytest.mark.parametrize("failure", ["stopped", "hanging"])
+def test_a_redis_outage_refuses_requests_even_if_the_answer_was_cached(
+    start_app, keys, save_rate, redis_proxy, failure
+):
+    """The request cannot be counted, so PostgreSQL must not answer it either."""
+    save_rate("USD", "123.4567", date(2026, 1, 5))
+    with start_app() as client:
+        assert shown(get_latest(client, keys[0])) == [("USD", "123.456700")]
+
+        redis_proxy.stop() if failure == "stopped" else redis_proxy.freeze()
+        refused = get_latest(client, keys[0])
+        redis_proxy.start() if failure == "stopped" else redis_proxy.thaw()
+
+        assert shown(get_latest(client, keys[0])) == [("USD", "123.456700")]
+
+    assert refused.status_code == 503
+    assert refused.json()["error"]["code"] == "RATE_LIMITER_UNAVAILABLE"
     assert "123.456700" not in refused.text
 
 

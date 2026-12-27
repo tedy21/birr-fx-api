@@ -12,7 +12,7 @@ The full design is in [API_DESIGN.md](API_DESIGN.md). **Read only the part you n
 
 The weeks are a guide, not a deadline.
 
-**Current step: 5.9**
+**Current step: 5.10**
 
 ## Week 0: Plan and repository
 
@@ -102,13 +102,13 @@ Design: [sections 8 to 10](API_DESIGN.md#8-security).
 
 - [x] 5.1 Create the `api_keys` table with a migration, including an optional expiry date
 - [x] 5.2 Create keys from at least 32 random bytes. Show each key once and store only its SHA-256 hash and a short prefix
-- [ ] 5.3 List and revoke keys, so users can manage only their own
-- [ ] 5.4 Allow at most 3 active keys per account, even when requests arrive together
-- [ ] 5.5 Require `X-API-Key` on the currency, source, rate and conversion routes. Refuse revoked and expired keys. Let users set `expires_at` when they create a key
-- [ ] 5.6 Use Redis to limit each key to 60 requests per minute atomically. Add `X-RateLimit-Limit` and `X-RateLimit-Remaining`. Return 429 with `Retry-After` when the limit is exceeded
-- [ ] 5.7 Limit login and registration attempts by IP address. Check how the real client IP arrives through the host's proxy
-- [ ] 5.8 Return 503 from limited routes when Redis is unavailable, and add a Redis check to `/health`
-- [ ] 5.9 Cache `/rates/latest` for 5 minutes, with every filter in the cache key. Start a new cache version after an import saves new rates
+- [x] 5.3 List and revoke keys, so users can manage only their own
+- [x] 5.4 Allow at most 3 active keys per account, even when requests arrive together
+- [x] 5.5 Require `X-API-Key` on the currency, source, rate and conversion routes. Refuse revoked and expired keys. Let users set `expires_at` when they create a key
+- [x] 5.6 Use Redis to limit each key to 60 requests per minute atomically. Add `X-RateLimit-Limit` and `X-RateLimit-Remaining`. Return 429 with `Retry-After` when the limit is exceeded
+- [x] 5.7 Limit login and registration attempts by IP address. Check how the real client IP arrives through the host's proxy
+- [x] 5.8 Return 503 from limited routes when Redis is unavailable, and add a Redis check to `/health`
+- [x] 5.9 Cache `/rates/latest` for 5 minutes, with every filter in the cache key. Start a new cache version after an import saves new rates
 - [ ] 5.10 Test cached results with different filters and after an import, revoked and expired keys, other users' keys, the 61st request and a Redis outage, with real Redis in CI
 
 **Explain:** Why is SHA-256 suitable for random API keys but not passwords? What could go wrong if the rate-limit counter were not atomic?

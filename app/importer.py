@@ -23,6 +23,7 @@ from app.frankfurter import (
     create_client,
     fetch_rates,
 )
+from app.latest_cache import start_new_version
 from app.models import Currency, ImportRun, RateObservation
 
 logger = logging.getLogger(__name__)
@@ -262,7 +263,8 @@ def main() -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
     )
-    url = str(get_settings().rates_source_url)
+    settings = get_settings()
+    url = str(settings.rates_source_url)
     today = datetime.now(ADDIS_ABABA).date()
 
     with create_client() as client:
@@ -271,6 +273,11 @@ def main() -> int:
             return fetch_rates(client, url, base_currency, start, end)
 
         outcome = run_import(get_engine(), fetch, SOURCE_ID, today)
+
+    # The new rates are committed by now. If this fails, the import still succeeded:
+    # the rates are saved, and cached answers expire within minutes.
+    if outcome.inserted_count:
+        start_new_version(settings)
 
     # A non-zero exit code lets a scheduled job show the failure.
     return 1 if outcome.status == "failed" else 0

@@ -7,77 +7,17 @@ RedisProxy sits in front of Redis, so that a test can break the connection to it
 import logging
 import socket
 import time
-import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, contextmanager
 
 import pytest
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from sqlalchemy import delete, insert
 
-from app.auth import create_api_key
-from app.config import get_settings
-from app.db import build_engine, get_engine
-from app.main import app
-from app.models import User
-from tests.conftest import _test_database_url
+from app.db import get_engine
 
 HEALTH_URL = "/api/v1/health"
 DATA_URL = "/api/v1/currencies"
-
-type StartApp = Callable[..., AbstractContextManager[TestClient]]
-
-
-@pytest.fixture
-def start_app(redis_proxy, monkeypatch) -> Iterator[StartApp]:
-    """Start and stop the app as a server does, with settings from the environment."""
-    for name, value in {
-        "DATABASE_URL": _test_database_url(),
-        "REDIS_URL": redis_proxy.url,
-        "JWT_SECRET": "test-only-secret-that-is-long-enough",
-        "RATES_SOURCE_URL": "https://feed.example/rates",
-        "API_KEY_REQUESTS_PER_MINUTE": "60",
-        "LOGIN_ATTEMPTS_PER_MINUTE": "10",
-        "REGISTRATION_ATTEMPTS_PER_HOUR": "5",
-        "REDIS_CONNECT_TIMEOUT_SECONDS": "1.5",
-        "REDIS_COMMAND_TIMEOUT_SECONDS": "1.0",
-        "REDIS_MAX_CONNECTIONS": "20",
-    }.items():
-        monkeypatch.setenv(name, value)
-
-    @contextmanager
-    def start(**environment: str) -> Iterator[TestClient]:
-        for name, value in environment.items():
-            monkeypatch.setenv(name, value)
-        get_settings.cache_clear()
-        get_engine.cache_clear()
-        assert not app.dependency_overrides
-        # Inside "with", every request uses one event loop, as in a real server.
-        with TestClient(app, client=("203.0.113.7", 50000)) as client:
-            yield client
-
-    yield start
-    get_settings.cache_clear()
-    get_engine.cache_clear()
-
-
-@pytest.fixture
-def keys(redis_url) -> Iterator[list[str]]:
-    """Two saved API keys. Deleted afterwards."""
-    engine = build_engine(_test_database_url())
-    with engine.begin() as connection:
-        user_id = connection.scalar(
-            insert(User)
-            .values(email=f"{uuid.uuid4().hex}@example.com", password_hash="stub")
-            .returning(User.id)
-        )
-        saved = [create_api_key(connection, user_id, name).key for name in "ab"]
-    yield saved
-    with engine.begin() as connection:
-        connection.execute(delete(User).where(User.id == user_id))
-    engine.dispose()
 
 
 def get_data(client: TestClient, key: str) -> Response:

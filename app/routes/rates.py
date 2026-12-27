@@ -1,13 +1,17 @@
 """HTTP routes for rates. The queries live in app.rates."""
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import Connection
 
 from app import rates
 from app.api_access import require_api_access
-from app.db import get_connection
+from app.db import get_connection, get_connector
+from app.latest_cache import LatestCache, get_latest_cache
 from app.responses import (
     PagedRatesEnvelope,
     RatesEnvelope,
@@ -22,20 +26,29 @@ DbConnection = Annotated[Connection, Depends(get_connection)]
 
 
 @router.get("/rates/latest")
-def get_latest_rates(
-    connection: DbConnection,
+async def get_latest_rates(
     filters: Annotated[rates.LatestFilters, Query()],
+    cache: Annotated[LatestCache, Depends(get_latest_cache)],
+    connect: Annotated[
+        Callable[[], AbstractContextManager[Connection]], Depends(get_connector)
+    ],
 ) -> RatesEnvelope[list[rates.RateOut]]:
     """The newest rate for each source, pair, rate type and side.
 
     Rates can have different dates, so check each rate's `effective_date`.
     These are NBE reference rates, not a bank's buying or selling prices.
+    Newly imported rates can take up to 5 minutes to appear here.
     """
-    rates.check_filters(connection, filters.base, filters.source)
-    return rates_envelope(
-        rates.latest_rates(connection, filters),
-        rates.attribution(connection, filters.source),
-    )
+
+    def load() -> rates.LatestRates:
+        # Opened only when the cache has no answer, and returned to the pool before
+        # the answer is cached, so a request that waits for Redis holds none.
+        with connect() as connection:
+            return rates.load_latest(connection, filters)
+
+    # The database code is not async, so it runs in a worker thread.
+    latest = await cache.get_or_load(filters, lambda: run_in_threadpool(load))
+    return rates_envelope(latest.rates, latest.attribution)
 
 
 @router.get("/rates/historical")

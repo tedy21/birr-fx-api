@@ -1,7 +1,7 @@
 import os
 import uuid
-from collections.abc import AsyncIterator, Iterator
-from contextlib import nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -10,13 +10,18 @@ from typing import Annotated
 import pytest
 import redis.asyncio
 from fastapi import Depends
+from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import create_engine, delete, insert, text
 
 from app.config import Settings, get_settings
+from app.latest_cache import get_latest_cache
 from app.models import RateObservation, User
+from app.rates import LatestFilters, LatestRates
 from app.redis_client import build_redis, close_redis, get_redis
 from tests.redis_proxy import RedisProxy
+
+type StartApp = Callable[..., AbstractContextManager[TestClient]]
 
 FRANKFURTER_FIXTURES = Path(__file__).parent / "fixtures" / "frankfurter"
 
@@ -120,6 +125,18 @@ def rate_limit_calls(monkeypatch) -> Iterator[list[str]]:
     app.dependency_overrides.pop(get_redis, None)
 
 
+class NoCache:
+    """Always reads the database, so tests about rates see every change at once.
+
+    Tests about the cache itself are in test_latest_cache.py.
+    """
+
+    async def get_or_load(
+        self, filters: LatestFilters, load: Callable[[], Awaitable[LatestRates]]
+    ) -> LatestRates:
+        return await load()
+
+
 @pytest.fixture
 def client_with_db(db_connection, test_settings, api_key, rate_limit_calls):
     """Routes use the test connection, so every change is undone afterwards."""
@@ -135,6 +152,7 @@ def client_with_db(db_connection, test_settings, api_key, rate_limit_calls):
     app.dependency_overrides[get_connection] = lambda: db_connection
     app.dependency_overrides[get_connector] = lambda: lambda: nullcontext(db_connection)
     app.dependency_overrides[get_transaction] = _test_transaction
+    app.dependency_overrides[get_latest_cache] = NoCache
     app.dependency_overrides[get_settings] = lambda: test_settings
     # Every request sends a real key, so the production key check still runs.
     yield TestClient(app, headers={"X-API-Key": api_key})
@@ -258,3 +276,59 @@ def _open_test_redis(url: str) -> redis.Redis:
     if client.get_connection_kwargs().get("db", 0) == 0:
         pytest.fail("TEST_REDIS_URL must name a separate database, such as /15")
     return client
+
+
+@pytest.fixture
+def start_app(redis_proxy, monkeypatch) -> Iterator[StartApp]:
+    """Start and stop the app as a server does, with settings from the environment."""
+    from app.db import get_engine
+    from app.main import app
+
+    for name, value in {
+        "DATABASE_URL": _test_database_url(),
+        "REDIS_URL": redis_proxy.url,
+        "JWT_SECRET": "test-only-secret-that-is-long-enough",
+        "RATES_SOURCE_URL": "https://feed.example/rates",
+        "API_KEY_REQUESTS_PER_MINUTE": "60",
+        "LOGIN_ATTEMPTS_PER_MINUTE": "10",
+        "REGISTRATION_ATTEMPTS_PER_HOUR": "5",
+        "REDIS_CONNECT_TIMEOUT_SECONDS": "1.5",
+        "REDIS_COMMAND_TIMEOUT_SECONDS": "1.0",
+        "REDIS_MAX_CONNECTIONS": "20",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    @contextmanager
+    def start(**environment: str) -> Iterator[TestClient]:
+        for name, value in environment.items():
+            monkeypatch.setenv(name, value)
+        get_settings.cache_clear()
+        get_engine.cache_clear()
+        assert not app.dependency_overrides
+        # Inside "with", every request uses one event loop, as in a real server.
+        with TestClient(app, client=("203.0.113.7", 50000)) as client:
+            yield client
+
+    yield start
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+
+
+@pytest.fixture
+def keys(redis_url) -> Iterator[list[str]]:
+    """Two saved API keys. Deleted afterwards."""
+    from app.auth import create_api_key
+    from app.db import build_engine
+
+    engine = build_engine(_test_database_url())
+    with engine.begin() as connection:
+        user_id = connection.scalar(
+            insert(User)
+            .values(email=f"{uuid.uuid4().hex}@example.com", password_hash="stub")
+            .returning(User.id)
+        )
+        saved = [create_api_key(connection, user_id, name).key for name in "ab"]
+    yield saved
+    with engine.begin() as connection:
+        connection.execute(delete(User).where(User.id == user_id))
+    engine.dispose()

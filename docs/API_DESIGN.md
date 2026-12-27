@@ -239,7 +239,7 @@ Set limits through environment variables. These are the starting values:
 - Check that an API key is valid before counting its request. Missing, unknown, revoked and expired keys are never counted.
 - Add `X-RateLimit-Limit` and `X-RateLimit-Remaining` to every response to a counted request, including errors such as 404 and 422. Add `Retry-After` to 429 responses: the whole seconds until the window ends, rounded up, so waiting that long is always enough.
 - If Redis is unavailable, limited routes return 503 with the code `RATE_LIMITER_UNAVAILABLE`. Never let a request through uncounted.
-- Never wait long for Redis. Wait at most 1.5 seconds to connect and 1 second for each reply, and at most 2.5 seconds in total for one request, whatever goes wrong. These are settings with an upper limit, so waiting can never be unlimited.
+- Never wait long for Redis. Wait at most 1.5 seconds to connect and 1 second for each reply, and at most 2.5 seconds in total to count one request, whatever goes wrong. The cache has its own, shorter limit (section 10). These are settings with an upper limit, so waiting can never be unlimited.
 - Never repeat a count automatically. Redis may have counted the request before its reply was lost, so a repeat could count it twice. For the same reason, a request that got a 503 may still have been counted.
 - All requests share one pool of at most 20 connections, which closes when the app stops. The app also starts while Redis is down, and works again as soon as Redis does.
 - While a request waits for Redis, it holds no database connection and no worker thread, so routes that do not need Redis still work.
@@ -251,8 +251,11 @@ Set limits through environment variables. These are the starting values:
 
 - Cache only `/rates/latest` in version 1, for 5 minutes. History reads directly from PostgreSQL.
 - The cache key includes `base`, `quote`, `source`, `rate_type`, `side` and a cache version number. Convert codes to their standard form and apply defaults first.
-- Cache `data`, including `effective_date` and `fetched_at`. Create a new `meta` each time.
-- After an import saves new rates, increase the cache version. If that fails, old data can last no longer than 5 minutes. Log the failure.
+- Cache `data`, including `effective_date` and `fetched_at`, together with the source credit. Create a new `meta` with the current time for each response. Never cache errors.
+- Cached answers still need an API key and still count towards its limit.
+- After an import saves new rates, increase the cache version. Do it only after the rates are committed. If that fails, old data can last no longer than 5 minutes. Log the failure, but do not report the import as failed.
+- Read the version before the rates, and save the answer under that same version. Then an import that finishes in between cannot leave old rates under the new version.
+- The cache only saves time. If reading or writing it fails or takes more than 0.5 seconds, answer from PostgreSQL. If Redis is down completely, the rate limit has already refused the request with 503.
 
 ## 11. What changed from the submitted design, and why
 

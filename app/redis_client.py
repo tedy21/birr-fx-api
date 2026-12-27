@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -52,15 +53,19 @@ async def close_redis(redis: Redis) -> None:
 
 
 @asynccontextmanager
-async def redis_guard(settings: Settings) -> AsyncIterator[None]:
+async def redis_guard(
+    settings: Settings, at_most: float = math.inf
+) -> AsyncIterator[None]:
     """Limit the total time spent on Redis, and report every failure in one way.
+
+    `at_most` can make the usual limit shorter, never longer.
 
     The client's own timeouts cover one step each. Waiting for a free connection,
     connecting, logging in and running a command are several steps, so together
     they need a limit too.
     """
     try:
-        async with asyncio.timeout(settings.redis_deadline_seconds):
+        async with asyncio.timeout(min(settings.redis_deadline_seconds, at_most)):
             yield
     # ValueError and TypeError mean that the reply did not have the expected form.
     except (RedisError, OSError, ValueError, TypeError) as error:

@@ -55,6 +55,13 @@ class RateOut(BaseModel):
     fetched_at: datetime  # When the importer first fetched it.
 
 
+class LatestRates(BaseModel):
+    """Everything /rates/latest reads from the database. This is what gets cached."""
+
+    rates: list[RateOut]
+    attribution: str
+
+
 class ConvertQuery(BaseModel):
     # "from" is a Python keyword, so the field is from_ and the alias is "from".
     from_: CurrencyCode = Field(alias="from")
@@ -126,6 +133,15 @@ def latest_rates(connection: Connection, filters: LatestFilters) -> list[RateOut
         .order_by(*group, r.effective_date.desc(), r.id.desc())
     )
     return [RateOut(**row._mapping) for row in connection.execute(query)]
+
+
+def load_latest(connection: Connection, filters: LatestFilters) -> LatestRates:
+    """Check the filters, then read the rates and the credit to show with them."""
+    check_filters(connection, filters.base, filters.source)
+    return LatestRates(
+        rates=latest_rates(connection, filters),
+        attribution=attribution(connection, filters.source),
+    )
 
 
 def check_dates(filters: HistoryFilters) -> None:

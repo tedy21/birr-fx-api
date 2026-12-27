@@ -22,6 +22,7 @@
 - **Account sign-in**: password registration and login, rotating refresh tokens with replay revocation, and session logout
 - **API key access**: keys can be created and revoked by account holders; data endpoints require an active `X-API-Key` and enforce a shared Redis limit (60 requests per minute by default)
 - **Safe when Redis fails**: limited routes return 503 within a fixed time instead of hanging or skipping the limit, and work again as soon as Redis does
+- **Cached latest rates**: `/rates/latest` is cached in Redis for 5 minutes and renewed as soon as an import saves new rates; if the cache fails, PostgreSQL answers
 
 ## Roadmap
 

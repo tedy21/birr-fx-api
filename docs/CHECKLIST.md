@@ -119,12 +119,12 @@ Design: [sections 8 to 10](API_DESIGN.md#8-security).
 
 **Learn:** deployment, production settings, secrets, scheduled jobs, logging, API documentation.
 
-- [ ] 6.1 Check the current limits of Render, Neon and Upstash
+- [ ] 6.1 Check the current limits of Render, Neon and Upstash. Findings: [DEPLOYMENT_EVALUATION.md](DEPLOYMENT_EVALUATION.md). Chosen: Render
 - [ ] 6.2 Check that the repository and logs contain no passwords, tokens or keys
 - [ ] 6.3 Reach at least 80% line coverage and cover every authentication and rate-limit path
-- [ ] 6.4 **Before making real rates public,** check NBE's terms, its reply and the source credit again. Record the final decision in `docs/DATA_SOURCE.md`. Then create the hosted services and set their secrets outside the repository
-- [ ] 6.5 After CI passes on `main`, apply migrations and then deploy over HTTPS. Set `FORWARDED_ALLOW_IPS` to the host's proxies, then send a request with a fake `X-Forwarded-For` and check that the server log shows your real IP address
-- [ ] 6.6 Schedule the daily NBE import with GitHub Actions and make failures visible
+- [ ] 6.4 **Before making real rates public,** check NBE's terms, its reply and the source credit again. Record the final decision in `docs/DATA_SOURCE.md`. Then create the hosted services from `render.yaml` ([DEPLOYMENT.md](DEPLOYMENT.md)). Render creates the secrets, outside the repository
+- [ ] 6.5 After CI passes on `main`, apply migrations and then deploy over HTTPS. Then do every check in [DEPLOYMENT.md](DEPLOYMENT.md#check-the-live-service), above all the one with fake IP address headers from two networks. *Prepared and tested locally, not deployed*
+- [ ] 6.6 Schedule the daily NBE import with a Render cron job and make failures visible. GitHub Actions cannot reach the private Redis. *Prepared, never run on Render*
 - [ ] 6.7 Check that 95% of rate requests finish within 500 ms while the server is awake
 - [ ] 6.8 Add examples to `/docs` and `/redoc`
 - [ ] 6.9 Finish the README: live link, setup, architecture, limits and the source credit. Say that these are reference rates and that bank rates may differ. Put the same information in the API docs

@@ -12,7 +12,7 @@
 
 ## What's built so far
 
-- **FastAPI app** with a versioned health endpoint and auto-generated OpenAPI docs at `/docs`
+- **FastAPI app** with versioned liveness and readiness endpoints and auto-generated OpenAPI docs at `/docs`
 - **Fail-fast configuration**: the app refuses to start if a required setting is missing or invalid (for example, a JWT secret shorter than 32 characters)
 - **Secrets that never leak**: settings are typed as `SecretStr`, and validation errors never echo secret values. Tests assert this.
 - **Docker Compose stack** with PostgreSQL 17 and Redis 8, health checks, and startup ordering. All ports are bound to `127.0.0.1` only.
@@ -30,7 +30,7 @@
 - [x] Docker Compose stack (API, PostgreSQL, Redis)
 - [x] CI: lint, format check, tests
 - [x] Database schema and migrations (SQLAlchemy + Alembic)
-- [x] NBE reference rate importer (safe to rerun; schedule it daily in deployment)
+- [x] NBE reference rate importer (safe to rerun; a daily job is prepared in `render.yaml`)
 - [x] Latest rates, with source, rate type, date and fetch time
 - [x] Conversion between Birr and supported foreign currencies
 - [x] Paginated rate history
@@ -61,7 +61,8 @@ cp .env.example .env
 ### Run with Docker
 
 ```bash
-docker compose up --build
+docker compose up --build --detach
+docker compose run --rm api /code/.venv/bin/alembic upgrade head   # create the tables
 curl http://127.0.0.1:8000/api/v1/health   # "status":"ok" for the database and Redis
 ```
 
@@ -83,6 +84,12 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
+Without `TEST_DATABASE_URL` and `TEST_REDIS_URL`, `pytest` skips every test that needs PostgreSQL or Redis. [CI](.github/workflows/ci.yml) shows how to set them. Use a separate, migrated database, because the tests empty its rate tables.
+
+## Deployment
+
+The API is prepared for Render but **not deployed yet**. [render.yaml](render.yaml) describes the services, and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) has the steps and the checks that must pass before launch.
+
 ## Project structure
 
 ```
@@ -91,7 +98,9 @@ app/
   config.py      typed, validated settings
 tests/           pytest suite
 compose.yaml     API + PostgreSQL + Redis
-Dockerfile       non-root production image
+Dockerfile       non-root production image, also for migrations and the import
+migrations/      database changes (Alembic)
+render.yaml      services for deployment on Render
 .github/workflows/ci.yml
 ```
 

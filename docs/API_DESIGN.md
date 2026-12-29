@@ -73,6 +73,7 @@ All paths below start with `/api/v1`.
 | Method and path | Auth | Success |
 |---|---|---|
 | `GET /health` | None | 200, or 503 if a required service is down |
+| `GET /health/ready` | None | The same check as `/health` |
 | `GET /health/live` | None | 200 while the API itself is running |
 | `POST /auth/register` | None | 201, new account without its password |
 | `POST /auth/login` | None | 200, access and refresh tokens |
@@ -105,10 +106,10 @@ An account can have 3 active keys. Creating another returns 409 with the code `A
 
 In week 1, `/health` checks only that the API is running. Add PostgreSQL in week 2 and Redis in week 5. If a service is down, the 503 names it, such as `{"checks": {"database": "ok", "redis": "unavailable"}}`.
 
-The two health routes answer different questions:
+The health routes answer two different questions:
 
 - **`/health/live` (liveness): is the API itself running?** It uses no database, Redis or worker thread, so it answers quickly even while they are down or busy. Use it to decide whether to restart the API.
-- **`/health` (dependency health): can the API do its work?** It checks PostgreSQL and Redis. Do not restart the API because of it, since a restart repairs neither. It can be slow when they are: up to 2.5 seconds for Redis, and longer if it has to wait for a database connection or a worker thread.
+- **`/health/ready`, also at `/health` (readiness): can the API do its work?** It checks that PostgreSQL has every migration this version needs, and that Redis can save, because a Redis with full memory still answers but refuses every rate limit. A newer database is fine, since the old version keeps running while a new one is deployed. If a migration is missing, `database` is `unavailable` and the log gives the reason. Do not restart the API because of it, since a restart repairs neither. It can be slow when they are: up to 2.5 seconds for Redis, and longer if it has to wait for a database connection or a worker thread.
 
 ### Rates
 
@@ -148,7 +149,7 @@ These waits for PostgreSQL have a limit:
 | To open a new connection | 3 seconds | Fixed |
 | For a lost network | About 10 seconds | Fixed |
 
-- **Why 5 seconds:** with about 10 years of made-up rates, the slowest statement took 0.22 seconds, and rate requests should finish within 0.5 seconds. A statement that needs 5 seconds is stuck. For the pool, 2 seconds was tested too, but with a slow database it refused 23 of 100 requests that 5 seconds let succeed. The limits also apply to the daily import, but not to migrations, which may need longer.
+- **Why 5 seconds:** with about 10 years of made-up rates, the slowest statement took 0.22 seconds, and rate requests should finish within 0.5 seconds. A statement that needs 5 seconds is stuck. For the pool, 2 seconds was tested too, but with a slow database it refused 23 of 100 requests that 5 seconds let succeed. The limits also apply to the daily import, but not to migrations, which may need longer. A migration waits at most 10 seconds for a lock, because later queries on that table wait behind it.
 - **What the caller gets:** a 503 with the code `SERVICE_UNAVAILABLE`, with no database details. The log shows only the type of error, such as `QueryCanceled` for a statement that took too long, or `TimeoutError` when no connection was free.
 - **Rollback:** PostgreSQL stops the statement, the whole transaction is rolled back, and the connection goes back to the pool, ready for the next request. The API never repeats the request by itself.
 - **If the caller disconnects:** a statement that is already running is not stopped at once. It ends when it finishes or reaches its limit, and then its connection goes back.
@@ -253,6 +254,7 @@ Every error uses this format. The same request ID is also sent in the `X-Request
 - **Access tokens:** send them as `Authorization: Bearer <access_token>`, only on API key management routes. They last 15 minutes. Check the signature, algorithm, expiry and token type.
 - **API keys:** send them as `X-API-Key: <api_key>`, only on currency, source, rate and conversion routes.
 - **Passwords:** hash with Argon2. Start with a length of 12 to 128 characters.
+- **Hashing limit:** each hash uses 64 MiB of memory, so each running app hashes at most 4 passwords at once (`PASSWORD_HASHES_AT_ONCE`). Other logins and registrations wait up to 5 seconds, then get a 503. They wait before taking a worker thread or a database connection, so other routes keep working. Never make the hashing itself weaker to save memory.
 - **Refresh tokens:** last 7 days, are stored as hashes and change after each use. Using an old one again revokes its token family. Handle two refreshes at the same time safely.
 - **API key storage:** create keys from at least 32 random bytes. Store only the SHA-256 hash and a short prefix. Show the full key only once.
 - **API key access:** refuse revoked and expired keys. Allow 3 active keys per user, even if requests arrive together. Revoked and expired keys do not count.
@@ -279,6 +281,8 @@ Set limits through environment variables. These are the starting values:
 - While a request waits for Redis, it holds no database connection and no worker thread, so routes that do not need Redis still work.
 - For login and registration, count every attempt, including successful and invalid ones. Only malformed JSON is not counted, because it is refused earlier. Check the limit first, so a refused attempt opens no database connection and hashes no password.
 - Trust forwarded IP addresses only when they come from the host's proxy. Uvicorn does this: `FORWARDED_ALLOW_IPS` lists the trusted proxies, and it takes the last address in `X-Forwarded-For` that is not one of them. Entries to the left can be fake. The app refuses to start if the list trusts every address, such as `*`.
+- Behind Cloudflare, `CLIENT_IP_HEADER=CF-Connecting-IP` uses the address that Cloudflare sets instead. It is ignored if the connection came from a public address. **This does not prove that Cloudflare sent it,** because every connection inside the host's network looks the same. Only Cloudflare, by refusing or replacing a fake header, stops it. If the header is missing, repeated or invalid, callers share one limit. The app refuses to start if `FORWARDED_ALLOW_IPS` also trusts a private address, because a fake `X-Forwarded-For` would then be used in those cases. It is off by default. See [DEPLOYMENT.md](DEPLOYMENT.md#caller-ip-addresses).
+- Redis must not delete counters when its memory is full, so use the policy `noeviction`.
 - Count IPv6 clients by their /64 network, because one user usually has all of its addresses.
 
 ## 10. Cache

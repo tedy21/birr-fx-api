@@ -1,10 +1,24 @@
 import ipaddress
 import re
 from functools import lru_cache
+from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, HttpUrl, SecretStr, field_validator
+from pydantic import Field, HttpUrl, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Used only inside a computer or a host's own network, never by a public caller.
+PRIVATE_NETWORKS = [
+    ipaddress.ip_network(network)
+    for network in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "::1/128",
+        "fc00::/7",
+    )
+]
 
 
 class Settings(BaseSettings):
@@ -36,9 +50,16 @@ class Settings(BaseSettings):
     # Both are counted for each client IP address.
     login_attempts_per_minute: int = Field(default=10, ge=1)
     registration_attempts_per_hour: int = Field(default=5, ge=1)
+    # How many passwords one running app hashes at the same moment. Each one needs
+    # 64 MiB, so without a limit a few logins could use up all the memory.
+    password_hashes_at_once: int = Field(default=4, ge=1, le=32)
     # Uvicorn reads this variable itself, to decide which proxies may tell it the
     # client's IP address. It is here only so that an unsafe value stops startup.
     forwarded_allow_ips: str = "127.0.0.1,::1"
+    # Set this only where every public request passes through Cloudflare, which puts
+    # the caller's address in this header. Anywhere else, callers could fake it. The app
+    # cannot check this by itself.
+    client_ip_header: Literal["CF-Connecting-IP"] | None = None
 
     @property
     def redis_deadline_seconds(self) -> float:
@@ -92,6 +113,27 @@ class Settings(BaseSettings):
                     " commas. It cannot trust every address"
                 )
         return value
+
+    @model_validator(mode="after")
+    def _use_only_one_way_to_find_the_caller(self) -> "Settings":
+        """With Cloudflare's header, refuse to trust X-Forwarded-For as well.
+
+        Callers can write X-Forwarded-For. If Uvicorn believed it, a caller without
+        Cloudflare's header would be counted under any address they like.
+        """
+        if self.client_ip_header is None:
+            return self
+        for item in self.forwarded_allow_ips.split(","):
+            trusted = ipaddress.ip_network(item.strip())
+            if any(
+                trusted.version == private.version and trusted.overlaps(private)
+                for private in PRIVATE_NETWORKS
+            ):
+                raise ValueError(
+                    "With CLIENT_IP_HEADER, FORWARDED_ALLOW_IPS must not include a"
+                    " private address. Use 192.0.2.1, which no proxy can have"
+                )
+        return self
 
 
 @lru_cache

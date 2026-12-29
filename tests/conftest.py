@@ -294,6 +294,7 @@ def start_app(redis_proxy, monkeypatch) -> Iterator[StartApp]:
         "API_KEY_REQUESTS_PER_MINUTE": "60",
         "LOGIN_ATTEMPTS_PER_MINUTE": "10",
         "REGISTRATION_ATTEMPTS_PER_HOUR": "5",
+        "PASSWORD_HASHES_AT_ONCE": "4",
         "REDIS_CONNECT_TIMEOUT_SECONDS": "1.5",
         "REDIS_COMMAND_TIMEOUT_SECONDS": "1.0",
         "REDIS_MAX_CONNECTIONS": "20",

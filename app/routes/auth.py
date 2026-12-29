@@ -21,6 +21,7 @@ from app import auth
 from app.config import Settings, get_settings
 from app.db import Transactor
 from app.errors import ApiError, error_response
+from app.password_slots import run_in_password_slot
 from app.rate_limit import limit_logins, limit_registrations
 from app.responses import Envelope, envelope
 
@@ -142,16 +143,20 @@ class RefreshIn(BaseModel):
         429: {"description": "Too many attempts from this IP address"},
     },
 )
-def register(
+async def register(
     payload: RegisterIn,
     begin: Transactor,
+    settings: AppSettings,
 ) -> Envelope[auth.UserOut]:
     """Create a new account and return it without its password."""
-    with begin() as connection:
-        user = auth.register_user(
-            connection, payload.email, payload.password.get_secret_value()
-        )
-    return envelope(user)
+
+    def save() -> auth.UserOut:
+        with begin() as connection:
+            return auth.register_user(
+                connection, payload.email, payload.password.get_secret_value()
+            )
+
+    return envelope(await run_in_password_slot(settings, save))
 
 
 @router.post(
@@ -164,20 +169,23 @@ def register(
         429: {"description": "Too many attempts from this IP address"},
     },
 )
-def login(
+async def login(
     payload: LoginIn,
     begin: Transactor,
     settings: AppSettings,
 ) -> Envelope[auth.TokenPairOut]:
     """Log in with email and password to receive access and refresh tokens."""
-    with begin() as connection:
-        tokens = auth.login_user(
-            connection,
-            settings,
-            payload.email,
-            payload.password.get_secret_value(),
-        )
-    return envelope(tokens)
+
+    def check() -> auth.TokenPairOut:
+        with begin() as connection:
+            return auth.login_user(
+                connection,
+                settings,
+                payload.email,
+                payload.password.get_secret_value(),
+            )
+
+    return envelope(await run_in_password_slot(settings, check))
 
 
 @router.post(

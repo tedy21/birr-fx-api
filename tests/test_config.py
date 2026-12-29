@@ -167,3 +167,37 @@ def test_trusting_every_or_an_unclear_proxy_stops_startup(monkeypatch, value):
         load_settings()
 
     assert error.value.errors()[0]["loc"] == ("forwarded_allow_ips",)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, "127.0.0.1", "::1", "192.0.2.1,10.0.0.0/8", "128.0.0.0/1", "8.0.0.0/5"],
+)
+def test_cloudflares_header_and_a_trusted_private_proxy_stop_startup(
+    monkeypatch, value
+):
+    monkeypatch.setenv("CLIENT_IP_HEADER", "CF-Connecting-IP")
+    if value is not None:  # The default also trusts this computer.
+        monkeypatch.setenv("FORWARDED_ALLOW_IPS", value)
+
+    with pytest.raises(ValidationError, match="FORWARDED_ALLOW_IPS"):
+        load_settings()
+
+
+def test_cloudflares_header_is_accepted_without_a_trusted_private_proxy(monkeypatch):
+    monkeypatch.setenv("CLIENT_IP_HEADER", "CF-Connecting-IP")
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "192.0.2.1")
+
+    assert load_settings().client_ip_header == "CF-Connecting-IP"
+
+
+def test_no_client_address_header_is_trusted_by_default():
+    assert Settings(_env_file=None).client_ip_header is None
+
+
+@pytest.mark.parametrize("value", ["X-Forwarded-For", "X-Real-IP", "*", ""])
+def test_only_cloudflares_address_header_can_be_trusted(monkeypatch, value):
+    monkeypatch.setenv("CLIENT_IP_HEADER", value)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

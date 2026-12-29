@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import Depends, Request, Response, status
 from redis.asyncio import Redis
 
-from app.config import Settings, get_settings
+from app.config import PRIVATE_NETWORKS, Settings, get_settings
 from app.errors import ApiError
 from app.redis_client import RedisUnavailable, get_redis
 from app.redis_rate_limit import increment_window_counter
@@ -64,15 +64,40 @@ async def enforce_limit(
         )
 
 
-def client_network(request: Request) -> str:
-    """The IP address to count a request under.
+def _client_address(request: Request, settings: Settings) -> str:
+    """Find the caller's address, as far as the host's proxies can be trusted.
 
     Never read X-Forwarded-For here, because anyone can send it. Uvicorn has
     already used it to set request.client, but only if the connection came from a
     proxy listed in FORWARDED_ALLOW_IPS.
+
+    Behind Cloudflare, CLIENT_IP_HEADER names the header that Cloudflare sets
+    itself. It is ignored if the connection came from a public address. That does NOT
+    prove that Cloudflare sent it: every connection from the host's own network looks
+    the same. Only Cloudflare, by refusing or replacing a fake header, protects it.
+
+    If the header is missing, repeated or invalid, callers share one limit.
     """
+    address = request.client.host if request.client else ""
+    if settings.client_ip_header and _is_private(address):
+        values = request.headers.getlist(settings.client_ip_header)
+        if len(values) == 1:
+            return values[0]
+    return address
+
+
+def _is_private(address: str) -> bool:
     try:
-        address = ipaddress.ip_address(request.client.host if request.client else "")
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return any(parsed in network for network in PRIVATE_NETWORKS)
+
+
+def client_network(request: Request, settings: Settings) -> str:
+    """The IP address, or IPv6 network, to count a request under."""
+    try:
+        address = ipaddress.ip_address(_client_address(request, settings))
     except ValueError:
         return "unknown"  # Clients without a usable address share one limit.
     if isinstance(address, ipaddress.IPv4Address):
@@ -92,7 +117,7 @@ async def limit_logins(
         response,
         settings,
         redis,
-        counter=f"birr:login:{client_network(request)}",
+        counter=f"birr:login:{client_network(request, settings)}",
         limit=settings.login_attempts_per_minute,
         window_seconds=MINUTE,
         message="Too many login attempts. Try again later.",
@@ -107,7 +132,7 @@ async def limit_registrations(
         response,
         settings,
         redis,
-        counter=f"birr:register:{client_network(request)}",
+        counter=f"birr:register:{client_network(request, settings)}",
         limit=settings.registration_attempts_per_hour,
         window_seconds=HOUR,
         message="Too many registration attempts. Try again later.",

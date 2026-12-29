@@ -1,9 +1,11 @@
 """Login and registration limits for each client IP address, with real Redis."""
 
+import re
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -341,3 +343,116 @@ def test_how_an_address_is_counted(counters, address, counted_as):
     attempt_login(from_ip(address))
 
     assert counters() == {f"birr:login:{counted_as}"}
+
+
+# Behind Cloudflare, which puts the caller's address in CF-Connecting-IP
+
+HEADER = "CF-Connecting-IP"
+FAKE = "198.51.100.1"
+
+
+@pytest.fixture
+def behind_cloudflare(counters):
+    settings = app.dependency_overrides[get_settings]()
+    changed = settings.model_copy(update={"client_ip_header": HEADER})
+    app.dependency_overrides[get_settings] = lambda: changed
+    return counters
+
+
+def render_setting(name: str) -> str:
+    """The value that render.yaml really uses, so these tests cannot differ from it."""
+    blueprint = (Path(__file__).parent.parent / "render.yaml").read_text()
+    [value] = re.findall(rf'- key: {name}\n +value: "?([^"\n]+)', blueprint)
+    return value
+
+
+def from_render(headers: list[tuple[str, str]], peer: str = "127.0.0.1") -> TestClient:
+    """A request as Render's last proxy passes it on. Every such peer is private."""
+    client = TestClient(
+        ProxyHeadersMiddleware(
+            app, trusted_hosts=render_setting("FORWARDED_ALLOW_IPS")
+        ),
+        client=(peer, 50000),
+    )
+    client.headers = [*client.headers.multi_items(), *headers]
+    return client
+
+
+def test_cloudflares_header_decides_and_a_forged_list_changes_nothing(
+    behind_cloudflare,
+):
+    for number in range(10):
+        chain = f"198.51.100.{number}, {CLIENT}, 172.70.1.2, 10.1.2.3"
+        client = from_render([("X-Forwarded-For", chain), (HEADER, CLIENT)])
+        assert remaining(attempt_login(client)) == 9 - number
+
+    assert behind_cloudflare() == {f"birr:login:{CLIENT}"}
+    client = from_render([("X-Forwarded-For", f"{FAKE}, 10.1.2.3"), (HEADER, CLIENT)])
+    assert attempt_login(client).status_code == 429
+    other = from_render([("X-Forwarded-For", "10.1.2.3"), (HEADER, OTHER_CLIENT)])
+    assert remaining(attempt_login(other)) == 9
+
+
+def test_a_caller_on_cloudflares_own_network_cannot_forge_an_address(
+    behind_cloudflare,
+):
+    # Trusting Cloudflare's address ranges in X-Forwarded-For would believe FAKE.
+    worker = "2a06:98c0:3600::103"
+    chain = f"{FAKE}, {worker}, 172.70.1.2, 10.1.2.3"
+
+    attempt_login(from_render([("X-Forwarded-For", chain), (HEADER, worker)]))
+
+    assert behind_cloudflare() == {"birr:login:2a06:98c0:3600::/64"}
+
+
+def test_a_direct_caller_cannot_use_cloudflares_header(behind_cloudflare):
+    client = from_ip(CLIENT)
+    client.headers[HEADER] = FAKE
+
+    attempt_login(client)
+
+    assert behind_cloudflare() == {f"birr:login:{CLIENT}"}
+
+
+@pytest.mark.parametrize(
+    ("headers", "counted_as"),
+    [
+        ([], "127.0.0.1"),
+        ([(HEADER, CLIENT), (HEADER, FAKE)], "127.0.0.1"),
+        ([(HEADER, f"{FAKE}, {CLIENT}")], "unknown"),
+        ([(HEADER, "not-an-address")], "unknown"),
+        ([(HEADER, "")], "unknown"),
+    ],
+    ids=["missing", "twice", "a list", "no address", "empty"],
+)
+def test_an_unexpected_header_means_a_shared_limit_not_a_missing_one(
+    behind_cloudflare, headers, counted_as
+):
+    # The caller also tries X-Forwarded-For, which must never be used instead.
+    attempt_login(from_render([("X-Forwarded-For", FAKE), *headers]))
+
+    assert behind_cloudflare() == {f"birr:login:{counted_as}"}
+
+
+@pytest.mark.parametrize("peer", ["127.0.0.1", "10.0.0.9"])
+def test_known_limit_the_header_is_believed_from_every_private_address(
+    behind_cloudflare, peer
+):
+    """Not wanted, but true: the app cannot see whether Cloudflare sent the header.
+
+    Only Cloudflare, in front of the host, stops a fake one. If this test ever fails,
+    the app has learned to tell them apart, so update docs/DEPLOYMENT.md.
+    """
+    attempt_login(
+        from_render([("X-Forwarded-For", "10.9.9.9"), (HEADER, FAKE)], peer=peer)
+    )
+
+    assert behind_cloudflare() == {f"birr:login:{FAKE}"}
+
+
+def test_registration_uses_the_same_address(behind_cloudflare):
+    client = from_render([("X-Forwarded-For", f"{FAKE}, 10.1.2.3"), (HEADER, CLIENT)])
+
+    client.post(REGISTER_URL, json={})
+
+    assert behind_cloudflare() == {f"birr:register:{CLIENT}"}

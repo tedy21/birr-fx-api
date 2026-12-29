@@ -1,0 +1,95 @@
+# Everything that Render runs for this API. See docs/DEPLOYMENT.md before using it.
+#
+# WARNING: creating this Blueprint starts paid services, and the import job then saves
+# real NBE rates that the public API shows. First finish step 6.4 in docs/CHECKLIST.md.
+#
+# This file holds no secrets. Render creates them and passes them to the services.
+
+databases:
+  - name: birr-fx-db
+    databaseName: birr_fx
+    user: birr
+    region: frankfurt
+    plan: 0.1c-256mb
+    postgresMajorVersion: "17" # The version that the tests use.
+    diskSizeGB: 1
+    # A pooler refuses or silently drops the time limit on SQL statements.
+    connectionPool: none
+    ipAllowList: [] # Private network only. Without this line, it is open to everyone.
+
+services:
+  - type: keyvalue
+    name: birr-fx-redis
+    region: frankfurt
+    plan: 256mb
+    # When memory is full, refuse new data. The other policies delete rate-limit
+    # counters, and the default one does too, which would give callers extra attempts.
+    maxmemoryPolicy: noeviction
+    ipAllowList: [] # Private network only.
+
+  - type: web
+    name: birr-fx-api
+    runtime: docker
+    region: frankfurt
+    plan: 1c-2g # 0.5c-512mb also works, but is slow during a login attack.
+    numInstances: 1
+    branch: main
+    autoDeployTrigger: checksPass # Deploy only what CI has accepted.
+    # If this fails, Render stops the deployment and the old version keeps running.
+    preDeployCommand: /code/.venv/bin/alembic upgrade head
+    # Liveness only. Render restarts a service that fails this check, and a restart
+    # cannot repair PostgreSQL or Redis. Watch /api/v1/health/ready from outside.
+    healthCheckPath: /api/v1/health/live
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: birr-fx-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: birr-fx-redis
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: RATES_SOURCE_URL
+        value: https://api.frankfurter.dev/v2/providers/nbe/rates
+      - key: PORT
+        value: "8000" # The image always listens here.
+      # Each process has its own connections and its own limit on password hashing.
+      # Render can set a higher number by itself.
+      - key: WEB_CONCURRENCY
+        value: "1"
+      # Who the caller is. See "Caller IP addresses" in docs/DEPLOYMENT.md.
+      # No proxy can have this address, so X-Forwarded-For, which callers can write, is
+      # never believed. Do not delete this: Uvicorn then trusts 127.0.0.1.
+      - key: FORWARDED_ALLOW_IPS
+        value: "192.0.2.1"
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
+
+  - type: cron
+    name: birr-fx-import
+    runtime: docker
+    region: frankfurt
+    plan: 0.5c-512mb
+    branch: main
+    autoDeployTrigger: checksPass
+    schedule: "0 15 * * *" # Every day at 15:00 UTC, which is 18:00 in Addis Ababa.
+    dockerCommand: /code/.venv/bin/python -m app.importer
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: birr-fx-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: birr-fx-redis
+          property: connectionString
+      # The settings require one, but the import never uses it. So it gets its own
+      # value, not the one that signs access tokens.
+      - key: JWT_SECRET
+        generateValue: true
+      - key: RATES_SOURCE_URL
+        value: https://api.frankfurter.dev/v2/providers/nbe/rates

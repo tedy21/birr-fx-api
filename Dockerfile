@@ -12,6 +12,10 @@ RUN uv sync --locked --no-dev --no-cache
 
 COPY app ./app
 
+# The same image also runs the migrations, so both always match.
+COPY alembic.ini ./
+COPY migrations ./migrations
+
 # Do not run the API as root.
 RUN useradd --system --no-create-home appuser
 USER appuser

@@ -3,4 +3,6 @@
 !pyproject.toml
 !uv.lock
 !app/
+!alembic.ini
+!migrations/
 **/__pycache__/

@@ -53,6 +53,11 @@ async def get_liveness() -> Envelope[LivenessData]:
     return envelope(LivenessData(status="ok"))
 
 
+# Readiness and health are the same check. /health came first, so it stays.
+@app.get(
+    "/api/v1/health/ready",
+    responses={503: {"description": "A required service is down"}},
+)
 @app.get(
     "/api/v1/health",
     responses={503: {"description": "A required service is down"}},
@@ -61,7 +66,12 @@ def get_health(
     database_ok: Annotated[bool, Depends(check_database)],
     redis_ok: Annotated[bool, Depends(check_redis)],
 ) -> Envelope[HealthData]:
-    """Check that the API is running and can reach PostgreSQL and Redis."""
+    """Check that the API can do its work.
+
+    PostgreSQL must have every migration, and Redis must be able to save.
+
+    Never use it to decide whether to restart the API. See get_liveness.
+    """
     checks: dict[str, CheckResult] = {
         "database": "ok" if database_ok else "unavailable",
         "redis": "ok" if redis_ok else "unavailable",

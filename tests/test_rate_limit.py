@@ -149,7 +149,8 @@ def test_other_routes_are_not_counted(
 
     assert (health.status_code, keys.status_code) == (200, 200)
     assert limit_headers(health) == limit_headers(keys) == {}
-    assert redis_command("DBSIZE") == 0
+    # No counter. The health check saves its own key for one second.
+    assert set(redis_command("KEYS", "*")) <= {b"birr:health"}
 
 
 # The 60-second window

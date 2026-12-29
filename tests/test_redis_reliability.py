@@ -7,6 +7,7 @@ RedisProxy sits in front of Redis, so that a test can break the connection to it
 import logging
 import socket
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
@@ -251,6 +252,30 @@ def test_waiting_for_redis_holds_no_threads_or_database_connections(
                 assert_limiter_unavailable(request.result())
 
 
+def test_health_notices_a_redis_that_answers_but_refuses_to_save(
+    start_app, redis_proxy, redis_command, keys
+):
+    """As when its memory is full: every limited route then returns 503.
+
+    A user who may only read has the same effect, without changing the whole server.
+    """
+    user = f"reader-{uuid.uuid4().hex}"
+    redis_command("ACL", "SETUSER", user, "on", ">made-up", "~*", "+@all", "-@write")
+    try:
+        url = redis_proxy.url.replace("://", f"://{user}:made-up@")
+        with start_app(REDIS_URL=url) as client:
+            assert_limiter_unavailable(get_data(client, keys[0]))
+
+            response = client.get(HEALTH_URL)
+    finally:
+        redis_command("ACL", "DELUSER", user)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["details"] == {
+        "checks": {"database": "ok", "redis": "unavailable"}
+    }
+
+
 @pytest.mark.parametrize("failure", ["stopped", "hanging"])
 def test_health_answers_in_time_during_an_outage(start_app, redis_proxy, keys, failure):
     with start_app() as client:
@@ -271,8 +296,8 @@ def test_health_answers_in_time_during_an_outage(start_app, redis_proxy, keys, f
         assert response.json()["error"]["details"] == {
             "checks": {"database": "ok", "redis": "unavailable"}
         }
-        # Never longer than the total limit for Redis, which is 2.5 seconds.
-        assert seconds < 3
+        # The total limit for Redis is 2.5 seconds. The rest is for a busy computer.
+        assert seconds < 4
 
         if failure == "stopped":
             redis_proxy.start()

@@ -42,6 +42,7 @@ ACCESS_TOKEN_ROUTES = [
 OPEN_ROUTES = [
     ("GET", "/api/v1/health"),
     ("GET", "/api/v1/health/live"),
+    ("GET", "/api/v1/health/ready"),
     ("POST", "/api/v1/auth/register"),
     ("POST", "/api/v1/auth/login"),
     ("POST", "/api/v1/auth/refresh"),

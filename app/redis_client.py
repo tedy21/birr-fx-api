@@ -84,9 +84,13 @@ async def check_redis(
     redis: Annotated[Redis, Depends(get_redis)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> bool:
+    """Whether Redis can save something, which every rate limit needs.
+
+    A Redis with full memory still answers a ping, but refuses to save.
+    """
     try:
         async with redis_guard(settings):
-            await redis.ping()
+            await redis.set("birr:health", "1", px=1000)
     except RedisUnavailable as error:
         logger.warning("Redis check failed: %s", error)
         return False

@@ -1,3 +1,5 @@
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -150,3 +152,44 @@ def test_a_problem_with_one_currency_saves_nothing(db_engine, usd_reply, error_c
     [run] = runs(db_engine)
     assert (run.status, run.error_code, run.inserted_count) == ("failed", error_code, 0)
     assert run.finished_at is not None
+
+
+def test_two_imports_at_the_same_moment_save_every_rate_once(db_engine):
+    # Both have fetched everything before either saves, so they really compete.
+    both_fetched = threading.Barrier(2, timeout=10)
+
+    def import_once(_):
+        feed = FakeFrankfurter()
+
+        def fetch(base_currency, start, end):
+            rates = feed.fetch(base_currency, start, end)
+            if len(feed.requests) == FOREIGN_CURRENCIES:
+                both_fetched.wait()
+            return rates
+
+        return run_import(db_engine, fetch, "nbe", TODAY)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(import_once, range(2)))
+
+    assert [o.status for o in outcomes] == ["success", "success"]
+    assert sorted(o.inserted_count for o in outcomes) == [0, 20]
+    assert len(saved_rates(db_engine)) == 20
+    assert [run.status for run in runs(db_engine)] == ["success", "success"]
+
+
+def test_an_import_that_was_stopped_leaves_no_rates_and_can_run_again(db_engine):
+    class Stopped(BaseException):
+        """Like a stopped container: no code gets to record the end."""
+
+    def stop(*args):
+        raise Stopped
+
+    with pytest.raises(Stopped):
+        run_import(db_engine, stop, "nbe", TODAY)
+    assert saved_rates(db_engine) == {}
+
+    outcome = run_import(db_engine, FakeFrankfurter().fetch, "nbe", TODAY)
+
+    assert (outcome.status, outcome.inserted_count) == ("success", 20)
+    assert [run.status for run in runs(db_engine)] == ["running", "success"]

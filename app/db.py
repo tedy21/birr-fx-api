@@ -2,8 +2,10 @@ import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated
 
+from alembic.script import ScriptDirectory
 from fastapi import Depends
 from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.engine import make_url
@@ -13,6 +15,11 @@ from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
+_MIGRATIONS = Path(__file__).parent.parent / "migrations"
+
+# Whoever holds this PostgreSQL lock may run migrations. Any fixed number works, as
+# long as nothing else in this database uses the same one.
+MIGRATION_LOCK_ID = 7_201_994_031
 
 # PostgreSQL cannot report a timeout if the network to it is lost. With these, the
 # operating system gives up on such a connection after about 10 seconds, instead of
@@ -72,13 +79,32 @@ def get_engine() -> Engine:
     )
 
 
+@lru_cache
+def _older_versions() -> frozenset[str]:
+    """Every migration that this code knows, except the last one, which it needs."""
+    scripts = ScriptDirectory(str(_MIGRATIONS))
+    known = {script.revision for script in scripts.walk_revisions()}
+    return frozenset(known - set(scripts.get_heads()))
+
+
 def database_is_available(engine: Engine) -> bool:
+    """Whether PostgreSQL answers and has every table that this code needs.
+
+    A version that this code does not know is fine. It comes from a newer release,
+    whose migrations run while this one still serves requests.
+    """
     try:
         with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
+            found = set(
+                connection.scalars(text("SELECT version_num FROM alembic_version"))
+            )
     except SQLAlchemyError as error:
         # Log only the error type: the message can include the database address.
+        # ProgrammingError usually means that no migration has ever run.
         logger.warning("Database check failed: %s", type(error).__name__)
+        return False
+    if not found or found & _older_versions():
+        logger.warning("Database check failed: migrations are missing")
         return False
     return True
 

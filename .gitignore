@@ -5,6 +5,7 @@
 !/docs/DATA_SOURCE.md
 !/docs/DEPLOYMENT.md
 !/docs/DEPLOYMENT_EVALUATION.md
+!/docs/QUICKSTART.md
 
 # Secrets and local settings
 .env

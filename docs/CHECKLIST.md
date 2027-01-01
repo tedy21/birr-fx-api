@@ -12,7 +12,7 @@ The full design is in [API_DESIGN.md](API_DESIGN.md). **Read only the part you n
 
 The weeks are a guide, not a deadline.
 
-**Current step: 5.10**
+**Current step: 6.8**
 
 ## Week 0: Plan and repository
 
@@ -109,7 +109,7 @@ Design: [sections 8 to 10](API_DESIGN.md#8-security).
 - [x] 5.7 Limit login and registration attempts by IP address. Check how the real client IP arrives through the host's proxy
 - [x] 5.8 Return 503 from limited routes when Redis is unavailable, and add a Redis check to `/health`
 - [x] 5.9 Cache `/rates/latest` for 5 minutes, with every filter in the cache key. Start a new cache version after an import saves new rates
-- [ ] 5.10 Test cached results with different filters and after an import, revoked and expired keys, other users' keys, the 61st request and a Redis outage, with real Redis in CI
+- [x] 5.10 Test cached results with different filters and after an import, revoked and expired keys, other users' keys, the 61st request and a Redis outage, with real Redis in CI
 
 **Explain:** Why is SHA-256 suitable for random API keys but not passwords? What could go wrong if the rate-limit counter were not atomic?
 
@@ -119,8 +119,8 @@ Design: [sections 8 to 10](API_DESIGN.md#8-security).
 
 **Learn:** deployment, production settings, secrets, scheduled jobs, logging, API documentation.
 
-- [ ] 6.1 Check the current limits of Render, Neon and Upstash. Findings: [DEPLOYMENT_EVALUATION.md](DEPLOYMENT_EVALUATION.md). Chosen: Render
-- [ ] 6.2 Check that the repository and logs contain no passwords, tokens or keys
+- [x] 6.1 Check the current limits of Render, Neon and Upstash. Findings: [DEPLOYMENT_EVALUATION.md](DEPLOYMENT_EVALUATION.md). Chosen: Render
+- [x] 6.2 Check that the repository and logs contain no passwords, tokens or keys
 - [ ] 6.3 Reach at least 80% line coverage and cover every authentication and rate-limit path
 - [ ] 6.4 **Before making real rates public,** check NBE's terms, its reply and the source credit again. Record the final decision in `docs/DATA_SOURCE.md`. Then create the hosted services from `render.yaml` ([DEPLOYMENT.md](DEPLOYMENT.md)). Render creates the secrets, outside the repository
 - [ ] 6.5 After CI passes on `main`, apply migrations and then deploy over HTTPS. Then do every check in [DEPLOYMENT.md](DEPLOYMENT.md#check-the-live-service), above all the one with fake IP address headers from two networks. *Prepared and tested locally, not deployed*

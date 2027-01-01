@@ -4,7 +4,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from fastapi import status
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import Connection, func, select
 
 from app.errors import ApiError
@@ -15,6 +15,21 @@ SUCCESSFUL = ("success", "success_with_conflicts")
 
 
 class SourceStatus(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "source_id": "nbe",
+                    "last_attempt_at": "2026-01-07T15:00:00Z",
+                    "last_success_at": "2026-01-07T15:00:02Z",
+                    "last_status": "success",
+                    "latest_effective_date": "2026-01-07",
+                    "is_stale": False,
+                }
+            ]
+        }
+    )
+
     source_id: str
     last_attempt_at: datetime | None  # When the newest import started.
     last_success_at: datetime | None  # When the newest successful import ended.

@@ -25,7 +25,7 @@ from app.password_slots import run_in_password_slot
 from app.rate_limit import limit_logins, limit_registrations
 from app.responses import Envelope, envelope
 
-router = APIRouter(prefix="/api/v1/auth")
+router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 MAX_BIGINT = 2**63 - 1  # The largest ID PostgreSQL can store or compare.
 
@@ -109,11 +109,33 @@ ExpiresAt = Annotated[datetime, BeforeValidator(_parse_expiry)]
 
 
 class RegisterIn(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "email": "user@example.com",
+                    "password": "correct-horse-battery-staple",
+                }
+            ]
+        }
+    )
+
     email: NormalizedEmail
     password: SecretStr = Field(min_length=12, max_length=128)
 
 
 class LoginIn(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "email": "user@example.com",
+                    "password": "correct-horse-battery-staple",
+                }
+            ]
+        }
+    )
+
     email: NormalizedEmail
     password: SecretStr = Field(min_length=1, max_length=128)
 
@@ -121,13 +143,27 @@ class LoginIn(BaseModel):
 class ApiKeyIn(BaseModel):
     # Refuse unknown fields: ignoring a misspelled expires_at would create a key
     # that never expires.
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {
+                    "name": "my-app-key",
+                    "expires_at": "2030-01-31T00:00:00Z",
+                }
+            ]
+        },
+    )
 
     name: ApiKeyName
     expires_at: ExpiresAt | None = None  # None means the key never expires.
 
 
 class RefreshIn(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"refresh_token": "<refresh-token>"}]}
+    )
+
     refresh_token: SecretStr = Field(min_length=1, max_length=128)
 
 

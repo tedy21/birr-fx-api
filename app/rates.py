@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, Select, func, select
 from sqlalchemy.dialects.postgresql import distinct_on
 
@@ -29,24 +29,42 @@ SourceId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$", max_length=32)]
 class LatestFilters(BaseModel):
     """Optional filters for /rates/latest. Leaving one out means "any"."""
 
-    base: CurrencyCode | None = None
+    base: CurrencyCode | None = Field(default=None, examples=["USD"])
     quote: Literal["ETB"] = "ETB"  # The only quote currency in version 1.
-    source: SourceId | None = None
-    rate_type: RateType | None = None
-    side: Side | None = None
+    source: SourceId | None = Field(default=None, examples=["nbe"])
+    rate_type: RateType | None = Field(default=None, examples=["REFERENCE"])
+    side: Side | None = Field(default=None, examples=["MID"])
 
 
 class HistoryFilters(LatestFilters):
     """Filters and page for /rates/historical. Unlike latest, base is required."""
 
-    base: CurrencyCode
-    start_date: date | None = None  # Included.
-    end_date: date | None = None  # Included.
+    base: CurrencyCode = Field(examples=["USD"])
+    start_date: date | None = Field(default=None, examples=["2026-01-01"])  # Included.
+    end_date: date | None = Field(default=None, examples=["2026-01-07"])  # Included.
     limit: int = Field(default=50, ge=1, le=200)
     offset: int = Field(default=0, ge=0, le=MAX_OFFSET)
 
 
 class RateOut(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "observation_id": 1,
+                    "source": "nbe",
+                    "base_currency": "USD",
+                    "quote_currency": "ETB",
+                    "rate_type": "REFERENCE",
+                    "side": "MID",
+                    "rate": "123.456700",
+                    "effective_date": "2026-01-07",
+                    "fetched_at": "2026-01-07T15:00:00Z",
+                }
+            ]
+        }
+    )
+
     observation_id: int
     source: str
     base_currency: str
@@ -67,13 +85,36 @@ class LatestRates(BaseModel):
 
 class ConvertQuery(BaseModel):
     # "from" is a Python keyword, so the field is from_ and the alias is "from".
-    from_: CurrencyCode = Field(alias="from")
-    to: CurrencyCode
-    amount: Decimal  # Read from the text as sent, so "0.1" stays exactly 0.1.
+    from_: CurrencyCode = Field(alias="from", examples=["USD"])
+    to: CurrencyCode = Field(examples=["ETB"])
+    # Read from the text as sent, so "0.1" stays exactly 0.1.
+    amount: Decimal = Field(examples=["10.00"])
 
 
 class ConversionOut(RateOut):
     """The converted amount, plus the exact saved rate used to work it out."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "observation_id": 1,
+                    "source": "nbe",
+                    "base_currency": "USD",
+                    "quote_currency": "ETB",
+                    "rate_type": "REFERENCE",
+                    "side": "MID",
+                    "rate": "123.456700",
+                    "effective_date": "2026-01-07",
+                    "fetched_at": "2026-01-07T15:00:00Z",
+                    "from": "USD",
+                    "to": "ETB",
+                    "amount": "10.00",
+                    "result": "1234.57",
+                }
+            ]
+        }
+    )
 
     from_: str = Field(serialization_alias="from")
     to: str

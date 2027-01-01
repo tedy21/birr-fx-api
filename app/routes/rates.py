@@ -17,7 +17,11 @@ from app.responses import (
 )
 
 # The check runs first, as in app.routes.catalog.
-router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_access)])
+router = APIRouter(
+    prefix="/api/v1",
+    tags=["rates"],
+    dependencies=[Depends(require_api_access)],
+)
 
 
 @router.get("/rates/latest")

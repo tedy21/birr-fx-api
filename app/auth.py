@@ -10,7 +10,7 @@ import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import status
-from pydantic import AfterValidator, BaseModel
+from pydantic import AfterValidator, BaseModel, ConfigDict
 from sqlalchemy import (
     ColumnElement,
     Connection,
@@ -40,6 +40,18 @@ MAX_ACTIVE_API_KEYS = 3
 class UserOut(BaseModel):
     """Public account fields. Never includes the password or its hash."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": 1,
+                    "email": "user@example.com",
+                    "created_at": "2026-01-07T08:00:00Z",
+                }
+            ]
+        }
+    )
+
     id: int
     email: str
     created_at: datetime
@@ -47,6 +59,19 @@ class UserOut(BaseModel):
 
 class TokenPairOut(BaseModel):
     """Access and refresh tokens returned by login and refresh."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "access_token": "<jwt-access-token>",
+                    "refresh_token": "<refresh-token>",
+                    "token_type": "bearer",
+                    "expires_in": 900,
+                }
+            ]
+        }
+    )
 
     access_token: str
     refresh_token: str
@@ -61,6 +86,21 @@ UtcDatetime = Annotated[datetime, AfterValidator(lambda value: value.astimezone(
 class ApiKeyOut(BaseModel):
     """Safe details of an API key. Never includes the key or its hash."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": 1,
+                    "name": "my-app-key",
+                    "key_prefix": "birr_ab12cd34",
+                    "created_at": "2026-01-07T08:00:00Z",
+                    "expires_at": "2030-01-31T00:00:00Z",
+                    "revoked_at": None,
+                }
+            ]
+        }
+    )
+
     id: int
     name: str
     key_prefix: str
@@ -71,6 +111,22 @@ class ApiKeyOut(BaseModel):
 
 class CreatedApiKeyOut(ApiKeyOut):
     """A new key's details with the key itself. Only creation returns this."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": 1,
+                    "name": "my-app-key",
+                    "key_prefix": "birr_ab12cd34",
+                    "created_at": "2026-01-07T08:00:00Z",
+                    "expires_at": "2030-01-31T00:00:00Z",
+                    "revoked_at": None,
+                    "key": "birr_<secret-api-key>",
+                }
+            ]
+        }
+    )
 
     key: str
 

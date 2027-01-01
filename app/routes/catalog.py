@@ -13,7 +13,11 @@ from app.responses import Envelope, envelope
 
 # The check runs before each route opens a database connection, so a request that
 # waits for Redis holds none.
-router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_api_access)])
+router = APIRouter(
+    prefix="/api/v1",
+    tags=["catalog"],
+    dependencies=[Depends(require_api_access)],
+)
 
 
 @router.get("/currencies")

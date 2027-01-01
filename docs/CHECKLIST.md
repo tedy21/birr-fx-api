@@ -12,7 +12,7 @@ The full design is in [API_DESIGN.md](API_DESIGN.md). **Read only the part you n
 
 The weeks are a guide, not a deadline.
 
-**Current step: 6.8**
+**Current step: 6.3**
 
 ## Week 0: Plan and repository
 
@@ -126,9 +126,9 @@ Design: [sections 8 to 10](API_DESIGN.md#8-security).
 - [ ] 6.5 After CI passes on `main`, apply migrations and then deploy over HTTPS. Then do every check in [DEPLOYMENT.md](DEPLOYMENT.md#check-the-live-service), above all the one with fake IP address headers from two networks. *Prepared and tested locally, not deployed*
 - [ ] 6.6 Schedule the daily NBE import with a Render cron job and make failures visible. GitHub Actions cannot reach the private Redis. *Prepared, never run on Render*
 - [ ] 6.7 Check that 95% of rate requests finish within 500 ms while the server is awake
-- [ ] 6.8 Add examples to `/docs` and `/redoc`
-- [ ] 6.9 Finish the README: live link, setup, architecture, limits and the source credit. Say that these are reference rates and that bank rates may differ. Put the same information in the API docs
-- [ ] 6.10 Write the quick start: register, log in, create a key, call `/api/v1/convert`
+- [x] 6.8 Add examples to `/docs` and `/redoc`
+- [x] 6.9 Finish the README: live link, setup, architecture, limits and the source credit. Say that these are reference rates and that bank rates may differ. Put the same information in the API docs *(live link pending deployment)*
+- [x] 6.10 Write the quick start: register, log in, create a key, call `/api/v1/convert`
 - [ ] 6.11 Ask someone new to follow it without help
 
 **Explain:** What happens between pushing to `main` and the new version going live? What would you check first if rates stopped updating?

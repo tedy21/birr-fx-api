@@ -45,7 +45,7 @@
 | Area | Tools |
 |---|---|
 | API | Python 3.12, FastAPI, Pydantic Settings, Uvicorn |
-| Data (planned) | PostgreSQL, SQLAlchemy, Alembic, Redis |
+| Data | PostgreSQL, SQLAlchemy, Alembic, Redis |
 | Tooling | uv, Ruff, pytest |
 | Delivery | Docker, Docker Compose, GitHub Actions |
 
@@ -66,7 +66,9 @@ docker compose run --rm api /code/.venv/bin/alembic upgrade head   # create the 
 curl http://127.0.0.1:8000/api/v1/health   # "status":"ok" for the database and Redis
 ```
 
-Interactive API docs: <http://127.0.0.1:8000/docs>
+Interactive API docs: <http://127.0.0.1:8000/docs> (Swagger UI) and <http://127.0.0.1:8000/redoc> (ReDoc).
+
+For a step-by-step walkthrough (register, log in, create an API key, and call `/api/v1/convert`), see [docs/QUICKSTART.md](docs/QUICKSTART.md).
 
 ### Run locally
 
@@ -86,9 +88,28 @@ uv run ruff format --check .
 
 Without `TEST_DATABASE_URL` and `TEST_REDIS_URL`, `pytest` skips every test that needs PostgreSQL or Redis. [CI](.github/workflows/ci.yml) shows how to set them. Use a separate, migrated database, because the tests empty its rate tables.
 
+## Architecture
+
+- **API (`app/`)**: FastAPI application with liveness (`/api/v1/health/live`) and readiness (`/api/v1/health/ready`, `/api/v1/health`) probes, JWT account auth (`/api/v1/auth/*`), and `X-API-Key` protected rate/catalog endpoints.
+- **PostgreSQL (`migrations/`)**: Stores currencies, sources, `rate_observations` (with uniqueness and decimal precision), `import_runs`, users, rotating refresh-token families, and SHA-256 hashed API keys.
+- **Redis**: Enforces atomic fixed-window rate limits per API key and per client IP/network (failing closed with `503` during outages) and caches `/api/v1/rates/latest` for 5 minutes (bumping the cache version when an import saves new rates).
+- **Daily importer (`app/importer.py`)**: Fetches NBE reference rates via Frankfurter in a single transaction, skips duplicates, records conflicts without overwriting saved rates, and updates `/api/v1/sources/nbe/status`.
+
+## Limits
+
+| Resource | Default limit | Notes |
+|---|---|---|
+| Data endpoints (`X-API-Key`) | 60 requests / minute per key | Returns `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `429` with `Retry-After` |
+| Active API keys | 3 per account | Revoked and expired keys do not count |
+| Login attempts | 10 / minute per IP (or `/64` IPv6) | Bounded by `4` concurrent Argon2id hashes |
+| Registration attempts | 5 / hour per IP (or `/64` IPv6) | Bounded by `4` concurrent Argon2id hashes |
+| Access / refresh tokens | 15 minutes / 7 days | Refresh tokens rotate on use; reuse revokes the family |
+| `/api/v1/rates/historical` | 50 items default, 200 max | `offset` capped at PostgreSQL `BIGINT` max |
+| `/api/v1/rates/latest` cache | 5 minutes | Renewed immediately after an import saves new rates |
+
 ## Deployment
 
-The API is prepared for Render but **not deployed yet**. [render.yaml](render.yaml) describes the services, and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) has the steps and the checks that must pass before launch.
+The API is prepared for Render but **not deployed yet** (live link will be added after deployment). [render.yaml](render.yaml) describes the services, and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) has the steps and the checks that must pass before launch.
 
 ## Project structure
 
@@ -108,6 +129,8 @@ render.yaml      services for deployment on Render
 
 The importer fetches rates from the [National Bank of Ethiopia](https://nbe.gov.et/exchange/indicatives-rates/), via [Frankfurter](https://frankfurter.dev).
 
+> **Reference rates disclaimer:** These are National Bank of Ethiopia (NBE) reference rates for informational use only. Individual banks' buying and selling rates may differ.
+>
 > Rates: National Bank of Ethiopia (NBE), via Frankfurter (frankfurter.dev). NBE's website shows "Copyright © 2025 NBE". Birr FX API is independent and is not endorsed by NBE.
 
 Permission to republish NBE's rates has not been confirmed. The terms will be checked again before any rates are made public.
